@@ -43,6 +43,7 @@ const include = [
   "connector/**/*.test.ts",
   "scripts/**/*.test.mjs",
   "scripts/**/*.test.ts",
+  "extensions/**/*.test.ts",
 ];
 
 export default defineConfig({
