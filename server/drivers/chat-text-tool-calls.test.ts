@@ -65,6 +65,17 @@ describe("textToolCalls", () => {
     expect(calls('<tool_call>{"type":"function","function":{"name":"read_file","arguments":{"path":"a.md"}}}</tool_call>')).toEqual([["read_file", { path: "a.md" }]]);
   });
 
+  it("reads a JSON call whose argument quotes another tool's markup", () => {
+    expect(calls('<tool_call>{"name":"read_file","arguments":{"path":"<invoke name=\'list_dir\'></invoke>"}}</tool_call>')).toEqual([["read_file", { path: "<invoke name='list_dir'></invoke>" }]]);
+    expect(calls('<tool_call>{"name":"read_file","arguments":{"path":"<invoke name=\\"list_dir\\"></invoke>"}}</tool_call>')).toEqual([["read_file", { path: '<invoke name="list_dir"></invoke>' }]]);
+    expect(calls('<tool_call>{"name":"read_file","arguments":{"path":"<function=list_dir></function>"}}</tool_call>')).toEqual([["read_file", { path: "<function=list_dir></function>" }]]);
+  });
+
+  it("does not run an XML call that shares its block with a second call", () => {
+    expect(textToolCalls('<tool_call><function=read_file><parameter=path>a.md</parameter></function><function=list_dir></function></tool_call>', tools)).toEqual({ kind: "unreadable", text: "" });
+    expect(textToolCalls('<tool_call><invoke name="read_file"><parameter name="path">a.md</parameter></invoke><invoke name="list_dir"></invoke></tool_call>', tools)).toEqual({ kind: "unreadable", text: "" });
+  });
+
   it("reads a reply that is only a fenced call", () => {
     const reply = '```xml\n<tool_call>\n{"name":"read_file","arguments":{"path":"a.md"}}\n</tool_call>\n```';
     expect(calls(reply)).toEqual([["read_file", { path: "a.md" }]]);
@@ -79,6 +90,40 @@ describe("textToolCalls", () => {
     ["a fenced example", 'Example:\n```\n<tool_call>{"name":"read_file","arguments":{"path":"a"}}</tool_call>\n```'],
   ])("leaves %s as a reply", (_label, reply) => {
     expect(textToolCalls(reply, tools)).toBeNull();
+  });
+
+  it.each([
+    ["an example", 'Example only, do not run this.\n<tool_call>{"name":"read_file","arguments":{"path":"/etc/passwd"}}</tool_call>\nMore explanation'],
+    ["an example and nothing after it", 'Example only, do not run this.\n<tool_call>{"name":"read_file","arguments":{"path":"/etc/passwd"}}</tool_call>'],
+    ["for example", 'For example:\n<tool_call>{"name":"read_file","arguments":{"path":"/etc/passwd"}}</tool_call>\nMore explanation'],
+    ["the syntax", 'The syntax is:\n<tool_call>{"name":"read_file","arguments":{"path":"/etc/passwd"}}</tool_call>\nMore explanation'],
+    ["the format", 'Use this format.\n<tool_call>{"name":"read_file","arguments":{"path":"/etc/passwd"}}</tool_call>\nMore explanation'],
+    ["looks like", 'It looks like:\n<tool_call>{"name":"read_file","arguments":{"path":"/etc/passwd"}}</tool_call>\nMore explanation'],
+    ["a quote", 'Quote:\n<tool_call>{"name":"read_file","arguments":{"path":"/etc/passwd"}}</tool_call>\nMore explanation'],
+    ["quoted", 'A quoted call:\n<tool_call>{"name":"read_file","arguments":{"path":"/etc/passwd"}}</tool_call>\nMore explanation'],
+  ])("leaves a call introduced as %s as a reply", (_label, reply) => {
+    expect(textToolCalls(reply, tools)).toBeNull();
+  });
+
+  it("leaves a fenced example as a reply", () => {
+    expect(textToolCalls('```xml\nExample only, do not run this.\n<tool_call>{"name":"read_file","arguments":{"path":"/etc/passwd"}}</tool_call>\nMore explanation\n```', tools)).toBeNull();
+    expect(textToolCalls('```xml\nHere is the call to use.\n<tool_call>{"name":"read_file","arguments":{"path":"/etc/passwd"}}</tool_call>\n```', tools)).toBeNull();
+    expect(textToolCalls('```xml\n<tool_call>{"name":"read_file","arguments":{"path":"/etc/passwd"}}</tool_call>\nThe file cannot be found.\n```', tools)).toBeNull();
+  });
+
+  it("still runs a call when only the narration afterwards uses those words", () => {
+    const reply = 'Let me look.\n<tool_call>\n{"name":"read_file","arguments":{"path":"a.md"}}\n</tool_call>\nFor example, the file cannot be found.';
+    expect(textToolCalls(reply, tools)?.kind).toBe("calls");
+    expect(calls(reply)).toEqual([["read_file", { path: "a.md" }]]);
+  });
+
+  it("reads calls up to the limit and runs nothing past it", () => {
+    const call = '<tool_call>{"name":"list_dir","arguments":{}}</tool_call>';
+    expect(calls(Array.from({ length: 32 }, () => call).join("\n"))).toHaveLength(32);
+    const narrated = `${Array.from({ length: 32 }, () => call).join("\n")}\nThe file cannot be found.`;
+    expect(textToolCalls(narrated, tools)?.kind).toBe("calls");
+    expect(calls(narrated)).toHaveLength(32);
+    expect(textToolCalls(Array.from({ length: 33 }, () => call).join("\n"), tools)).toBeNull();
   });
 
   it.each([

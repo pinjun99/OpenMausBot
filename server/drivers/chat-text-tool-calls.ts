@@ -5,9 +5,9 @@
 // The forms are the ones those parsers read: `<tool_call>{json}</tool_call>` and `<|tool_call|>` (Hermes and Qwen),
 // `<function=name><parameter=key>…` (Qwen coder), `<invoke name="…">`, an OpenAI function object, and a reply that is
 // nothing but one JSON call. A call block that starts on its own line is run even when the model keeps talking after it;
-// those later words are dropped, since they describe a result that has not happened. A call inside a sentence, or one
-// quoted in a fenced example, stays a reply. Reasoning is never read. A recovered call takes the same schema check and
-// approval as any other.
+// those later words are dropped, since they describe a result that has not happened. A call inside a sentence, one the
+// lead-in presents as an example or a quotation, or one inside a fence that holds anything besides a single call block,
+// stays a reply. Reasoning is never read. A recovered call takes the same schema check and approval as any other.
 import { randomUUID } from "node:crypto";
 import type { ChatToolCall } from "./openai-chat-protocol.ts";
 import { object } from "./openai-chat-protocol.ts";
@@ -36,6 +36,8 @@ const INVOKE_BLOCK = /<invoke\s+name=["']([^"']+)["']\s*>([\s\S]*?)<\/invoke>/;
 const NAMED_PARAMETER = /<parameter\s+name=["']([^"']+)["']\s*>([\s\S]*?)<\/parameter>/g;
 const FENCED_JSON = /^```(?:json)?\s*\n?([\s\S]*?)\n?```$/;
 const WHOLE_FENCE = /^```(?:[A-Za-z0-9_+-]*)?\s*\n([\s\S]*?)\n?```$/;
+// A lead-in that says the block is a sample is not a call. "Let me look." has none of these words, so that call still runs.
+const EXAMPLE_CUE = /\b(?:examples?|syntax|formats?|quotes?|quoted)\b|\blooks\s+like\b/i;
 
 function parsedObject(text: string): Record<string, unknown> | undefined {
   try { return object(JSON.parse(text)); } catch { return undefined; }
@@ -68,22 +70,39 @@ function jsonCall(body: string, offered: ReadonlyMap<string, OfferedTool>): Chat
   return args ? toCall(name, args) : undefined;
 }
 
+function spans(text: string, match: RegExpExecArray | null): match is RegExpExecArray {
+  return match !== null && match.index === 0 && match[0].length === text.length;
+}
+
 function invokeCall(body: string, offered: ReadonlyMap<string, OfferedTool>): ChatToolCall | undefined {
-  const block = INVOKE_BLOCK.exec(body);
-  const tool = block ? offered.get(block[1]!) : undefined;
-  if (!block || !tool) return undefined;
+  const trimmed = body.trim();
+  const block = INVOKE_BLOCK.exec(trimmed);
+  if (!spans(trimmed, block)) return undefined;
+  const tool = offered.get(block[1]!);
+  if (!tool) return undefined;
   const args: Record<string, unknown> = {};
   for (const [, key, raw] of block[2]!.matchAll(NAMED_PARAMETER)) args[key!] = parameterValue(tool, key!, raw!);
   return toCall(block[1]!, args);
 }
 
 function functionCall(body: string, offered: ReadonlyMap<string, OfferedTool>): ChatToolCall | undefined {
-  const block = FUNCTION_BLOCK.exec(body);
-  const tool = block ? offered.get(block[1]!) : undefined;
-  if (!block || !tool) return undefined;
+  const trimmed = body.trim();
+  const block = FUNCTION_BLOCK.exec(trimmed);
+  if (!spans(trimmed, block)) return undefined;
+  const tool = offered.get(block[1]!);
+  if (!tool) return undefined;
   const args: Record<string, unknown> = {};
   for (const [, key, raw] of block[2]!.matchAll(PARAMETER)) args[key!] = parameterValue(tool, key!, raw!);
   return toCall(block[1]!, args);
+}
+
+// The first non-whitespace character picks the parser. A JSON argument may quote `<invoke` or `<function=`.
+function callFrom(body: string, offered: ReadonlyMap<string, OfferedTool>): ChatToolCall | undefined {
+  const trimmed = body.trim();
+  if (trimmed.startsWith("{")) return jsonCall(trimmed, offered);
+  if (trimmed.startsWith("<invoke")) return invokeCall(trimmed, offered);
+  if (trimmed.startsWith(OPEN_FUNCTION)) return functionCall(trimmed, offered);
+  return undefined;
 }
 
 interface TaggedBodies { bodies: string[]; rest: string }
@@ -97,11 +116,14 @@ function earliestClose(text: string, closes: readonly string[]): { at: number; l
   return found;
 }
 
+const startsCall = (text: string) => text.startsWith(OPEN_FUNCTION) || text.startsWith(OPEN_TOKEN) || text.startsWith(OPEN_TAG);
+
 function taggedBodies(text: string): TaggedBodies | undefined {
   const bodies: string[] = [];
   let rest = text;
   while (rest.trim()) {
     rest = rest.trimStart();
+    if (bodies.length >= MAX_CALLS) return startsCall(rest) ? undefined : { bodies, rest };
     if (rest.startsWith(OPEN_FUNCTION)) {
       const end = rest.indexOf("</function>");
       if (end === -1) { bodies.push(rest); return { bodies, rest: "" }; }
@@ -131,6 +153,8 @@ const fenceOpens = (text: string) => text.match(/```/g)?.length ?? 0;
 
 const startsOnItsOwnLine = (before: string) => before.length === 0 || /\n\s*$/.test(before);
 
+const presentedAsExample = (before: string) => EXAMPLE_CUE.test(before);
+
 const withoutThinking = (text: string) => {
   const end = text.lastIndexOf(THINK_END);
   return end === -1 ? text : text.slice(end + THINK_END.length);
@@ -145,14 +169,13 @@ function readCalls(text: string, tools: readonly OfferedTool[]): TextToolCalls |
     return call ? { kind: "calls", calls: [call], text: "" } : null;
   }
   const before = text.slice(0, at);
+  if (presentedAsExample(before)) return null;
   const said = before.trimEnd();
   const parsed = taggedBodies(text.slice(at));
   if (!parsed?.bodies.length || parsed.bodies.length > MAX_CALLS) return null;
   const calls: ChatToolCall[] = [];
   for (const body of parsed.bodies) {
-    const call = body.includes(OPEN_FUNCTION) ? functionCall(body, offered)
-      : body.includes("<invoke") ? invokeCall(body, offered)
-      : jsonCall(body.trim(), offered);
+    const call = callFrom(body, offered);
     if (!call) return parsed.rest.trim() ? null : { kind: "unreadable", text: said };
     calls.push(call);
   }
@@ -160,11 +183,24 @@ function readCalls(text: string, tools: readonly OfferedTool[]): TextToolCalls |
   return { kind: "calls", calls, text: said };
 }
 
+function oneBlock(body: string, open: string, close: string): boolean {
+  return body.startsWith(open) && body.endsWith(close) && body.indexOf(close) === body.length - close.length;
+}
+
+function fenceIsOneCall(inner: string): boolean {
+  const body = inner.trim();
+  if (oneBlock(body, OPEN_TAG, CLOSE_TAG)) return true;
+  if (body.startsWith(OPEN_TOKEN) && (oneBlock(body, OPEN_TOKEN, CLOSE_TOKEN) || oneBlock(body, OPEN_TOKEN, CLOSE_TAG))) return true;
+  if (body.startsWith(OPEN_FUNCTION) && oneBlock(body, OPEN_FUNCTION, "</function>")) return true;
+  if (!body.startsWith("{")) return false;
+  try { return object(JSON.parse(body)) !== undefined; } catch { return false; }
+}
+
 /** Null when the reply is a reply. */
 export function textToolCalls(reply: string, tools: readonly OfferedTool[]): TextToolCalls | null {
   const text = withoutThinking(reply).trim();
   const wrapped = WHOLE_FENCE.exec(text);
-  if (wrapped && wrapped[1] !== text) {
+  if (wrapped && wrapped[1] !== text && fenceIsOneCall(wrapped[1]!)) {
     const inner = readCalls(wrapped[1]!.trim(), tools);
     if (inner) return inner;
   }
