@@ -51,6 +51,25 @@ describe("textToolCalls", () => {
     expect(calls('<think>maybe <tool_call>{"name":"list_dir","arguments":{}}</tool_call></think>\n<tool_call>{"name":"read_file","arguments":{"path":"a"}}</tool_call>')).toEqual([["read_file", { path: "a" }]]);
   });
 
+  it("runs a call that starts on its own line even when the model narrates a result afterwards", () => {
+    const reply = 'Let me look.\n<tool_call>\n{"name":"read_file","arguments":{"path":"a.md"}}\n</tool_call>\nThe file cannot be found.';
+    const found = textToolCalls(reply, tools);
+    expect(found?.kind === "calls" && found.text).toBe("Let me look.");
+    expect(calls(reply)).toEqual([["read_file", { path: "a.md" }]]);
+    expect(calls("<tool_call>\n<function=read_file>\n<parameter=path>\na.md\n</parameter>\n</function>\n</tool_call>\nI created the file.")).toEqual([["read_file", { path: "a.md" }]]);
+  });
+
+  it("reads a Qwen token call, an invoke call, and an OpenAI function object", () => {
+    expect(calls('<|tool_call|>{"name":"list_dir","arguments":{}}</|tool_call|>')).toEqual([["list_dir", {}]]);
+    expect(calls('<tool_call>\n<invoke name="read_file">\n<parameter name="path">a.md</parameter>\n<parameter name="lines">4</parameter>\n</invoke>\n</tool_call>')).toEqual([["read_file", { path: "a.md", lines: 4 }]]);
+    expect(calls('<tool_call>{"type":"function","function":{"name":"read_file","arguments":{"path":"a.md"}}}</tool_call>')).toEqual([["read_file", { path: "a.md" }]]);
+  });
+
+  it("reads a reply that is only a fenced call", () => {
+    const reply = '```xml\n<tool_call>\n{"name":"read_file","arguments":{"path":"a.md"}}\n</tool_call>\n```';
+    expect(calls(reply)).toEqual([["read_file", { path: "a.md" }]]);
+  });
+
   it.each([
     ["plain words", "The file has twelve lines."],
     ["JSON that is an answer", '{"total": 12}'],
