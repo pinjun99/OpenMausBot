@@ -1,14 +1,16 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { typedOpenCodeModel, typedOpenCodeModelId } from "../../../shared/opencode-model-id.ts";
+import { readStartupModelCacheEntry, startupModelCachePath } from "../../startup-model-catalog.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
 import type { ModelCatalog, ProviderInstance } from "../../contracts.ts";
 import {
+  canRunOpenCode,
   createOpenCodeDriver,
   discoverOpenCodeModels,
   openCodeSpawnFingerprint,
@@ -265,4 +267,93 @@ describe("OpenCode model typed by hand", () => {
     expect(turn.events.find((event) => event.type === "session.started")).toMatchObject({ model: "venice/deepseek-v4-1-flash-uncensored" });
     expect(turn.events.some((event) => event.type === "runtime.notice")).toBe(false);
   });
+});
+
+describe("OpenCode instances keep their own discovery", () => {
+  it("keeps each OpenCode instance's catalog when another instance's refresh fails", async () => {
+    const efforts = (ids: string[]) => ({ currentValue: "default", options: ids.map((value) => ({ value, name: value })) });
+    const isolated = (models: string, variants: Record<string, unknown>, providerKey: string) => {
+      const scratch = mkdtempSync(join(tmpdir(), "omb-opencode-isolated-"));
+      scratches.push(scratch);
+      const env: Record<string, string | undefined> = {
+        ...process.env, HOME: scratch, USERPROFILE: scratch, XDG_CONFIG_HOME: scratch, XDG_DATA_HOME: scratch,
+        OPENCODE_API_KEY: "fixture-key", ANTHROPIC_API_KEY: providerKey,
+        FAKE_ACP_MODELS_LIST: "v2", FAKE_ACP_MODELS: models, FAKE_ACP_VARIANTS: JSON.stringify(variants),
+        FAKE_ACP_RPC_FAILURE_METHOD: "initialize", FAKE_ACP_RPC_FAILURE_FILE: join(scratch, "init-failure.json"),
+      };
+      return { scratch, env };
+    };
+    const variantIds = (catalog: ModelCatalog, id: string) => catalog.options.find((option) => option.id === id)?.variants?.map((variant) => variant.id);
+    const read = (environment: Record<string, string | undefined>) => discoverOpenCodeModels(environment, FAKE_CLI, { refresh: true, settleMs: 0 });
+    const alpha = isolated("opencode/alpha-free,venice/alpha", { "venice/alpha": efforts(["low", "high"]) }, "alpha-key");
+    const beta = isolated("opencode/beta-free,github-copilot/beta", { "github-copilot/beta": efforts(["medium", "xhigh"]) }, "beta-key");
+    const firstAlpha = await read(alpha.env);
+    const firstBeta = await read(beta.env);
+    expect(firstAlpha.default).toBe("opencode/alpha-free");
+    expect(ids(firstAlpha)).toEqual(["opencode/alpha-free", "venice/alpha"]);
+    expect(variantIds(firstAlpha, "venice/alpha")).toEqual(["low", "high"]);
+    expect(firstBeta.default).toBe("opencode/beta-free");
+    expect(variantIds(firstBeta, "github-copilot/beta")).toEqual(["medium", "xhigh"]);
+    await read(alpha.env);
+    const beforeAlpha = openCodeSpawnFingerprint(alpha.env, FAKE_CLI);
+    const beforeBeta = openCodeSpawnFingerprint(beta.env, FAKE_CLI);
+    alpha.env.FAKE_ACP_MODELS = "opencode/alpha-free,venice/alpha,venice/alpha-extra";
+    await read(alpha.env);
+    expect(openCodeSpawnFingerprint(alpha.env, FAKE_CLI)).not.toBe(beforeAlpha);
+    expect(openCodeSpawnFingerprint(beta.env, FAKE_CLI)).toBe(beforeBeta);
+    writeFileSync(join(beta.scratch, "init-failure.json"), JSON.stringify({ code: -32603, message: "initialize failed" }));
+    const failed = await read(beta.env);
+    expect(failed.default).toBe("opencode/beta-free");
+    expect(ids(failed)).toEqual(["opencode/beta-free", "github-copilot/beta"]);
+    expect(variantIds(failed, "github-copilot/beta")).toEqual(["medium", "xhigh"]);
+    const stranger = vi.fn(async () => ({ default: "", options: [] }));
+    const other = join(beta.scratch, "stranger");
+    await expect(canRunOpenCode({
+      ...process.env, HOME: other, USERPROFILE: other, XDG_CONFIG_HOME: other, XDG_DATA_HOME: other, OPENCODE_API_KEY: "stranger-key",
+    }, FAKE_CLI, stranger)).resolves.toBe(false);
+    expect(stranger).toHaveBeenCalledOnce();
+  }, 60_000);
+
+  it("saves that instance's catalog when its refresh cannot start OpenCode", async () => {
+    const efforts = (ids: string[]) => ({ currentValue: "default", options: ids.map((value) => ({ value, name: value })) });
+    const isolated = (name: string, models: string, variants: Record<string, unknown>, providerKey: string) => {
+      const scratch = mkdtempSync(join(tmpdir(), "omb-opencode-saved-"));
+      scratches.push(scratch);
+      return {
+        scratch,
+        env: {
+          ...process.env, HOME: scratch, USERPROFILE: scratch, XDG_CONFIG_HOME: scratch, XDG_DATA_HOME: scratch,
+          OPENCODE_API_KEY: "fixture-key", ANTHROPIC_API_KEY: providerKey,
+          FAKE_ACP_MODELS_LIST: "v2", FAKE_ACP_MODELS: models, FAKE_ACP_VARIANTS: JSON.stringify(variants),
+          FAKE_ACP_RPC_FAILURE_METHOD: "initialize", FAKE_ACP_RPC_FAILURE_FILE: join(scratch, "init-failure.json"),
+        } as Record<string, string | undefined>,
+        name,
+      };
+    };
+    const alpha = isolated("opencode-saved-alpha", "opencode/alpha-free,venice/alpha", { "venice/alpha": efforts(["low", "high"]) }, "alpha-key");
+    const beta = isolated("opencode-saved-beta", "opencode/beta-free,github-copilot/beta", { "github-copilot/beta": efforts(["medium", "xhigh"]) }, "beta-key");
+    try {
+      const startedA = await start(alpha.name, alpha.env, discoverOpenCodeModels, { now: () => 0 });
+      const startedB = await start(beta.name, beta.env, discoverOpenCodeModels, { now: () => 0 });
+      expect(startedA.instance.models.default).toBe("opencode/alpha-free");
+      expect(ids(startedB.instance.models)).toEqual(["opencode/beta-free", "github-copilot/beta"]);
+      await startedA.instance.refreshModels?.();
+      writeFileSync(join(beta.scratch, "init-failure.json"), JSON.stringify({ code: -32603, message: "initialize failed" }));
+      await startedB.instance.refreshModels?.();
+      expect(startedB.instance.models.default).toBe("opencode/beta-free");
+      expect(ids(startedB.instance.models)).toEqual(["opencode/beta-free", "github-copilot/beta"]);
+      expect(startedB.instance.models.options.find((option) => option.id === "github-copilot/beta")?.variants?.map((variant) => variant.id))
+        .toEqual(["medium", "xhigh"]);
+      const saved = readStartupModelCacheEntry(beta.name);
+      expect(saved?.catalog.default).toBe("opencode/beta-free");
+      expect(saved?.catalog.options.map((option) => option.id)).toEqual(["opencode/beta-free", "github-copilot/beta"]);
+      expect(saved?.catalog.options.find((option) => option.id === "github-copilot/beta")?.variants?.map((variant) => variant.id))
+        .toEqual(["medium", "xhigh"]);
+    } finally {
+      for (const name of [alpha.name, beta.name]) {
+        const path = startupModelCachePath(name);
+        if (path) rmSync(path, { force: true });
+      }
+    }
+  }, 60_000);
 });
