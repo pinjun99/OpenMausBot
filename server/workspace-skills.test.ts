@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { parseSkillMd } from "../shared/skill-md.ts";
 import { parseSkillSource } from "./skill-fetch.ts";
+import { installLibrarySkill, setLibrarySkillEveryBot, skillsLibraryRoot } from "./skill-library.ts";
 import { zipFolder } from "./share-zip.ts";
+import { installSkill } from "./skills.ts";
 import { deviceIdsForBot, listSkillDevices } from "./workspace-skills-devices.ts";
 import {
   addLinkedSkillFolder,
@@ -279,6 +281,62 @@ describe("workspace-skills store, scopes, linked folders & computer scanning", (
     expect(workspaceSkillsForBot({ id: "b1", section: "Design" }, new Set(), dataDir).map((s) => s.name)).toContain("team-style");
 
     expect("ok" in removeLinkedSkillFolder(linked.id, dataDir)).toBe(true);
+  });
+
+  it("shows the library skills a bot actually has, under that bot", () => {
+    const dataDir = makeTempDir("omb-ws-library-");
+    const root = skillsLibraryRoot(dataDir);
+    const md = (name: string, body: string) => `---\nname: ${name}\ndescription: ${body}\n---\n\n# ${name}\n\n${body}\n`;
+    expect(installLibrarySkill({ name: "review-prs", instructions: md("review-prs", "Read the diff."), source: "Team library", reviewState: "approved", root })).not.toHaveProperty("error");
+    expect(installLibrarySkill({ name: "every-standup", instructions: md("every-standup", "Write the standup."), source: "Team library", reviewState: "approved", root })).not.toHaveProperty("error");
+    expect(setLibrarySkillEveryBot("every-standup", true, root)).not.toHaveProperty("error");
+    expect(installLibrarySkill({ name: "draft-notes", instructions: md("draft-notes", "Hold for review."), source: "Team library", reviewState: "disabled", root })).not.toHaveProperty("error");
+    expect(installLibrarySkill({ name: "spare-one", instructions: md("spare-one", "Not assigned."), source: "Team library", reviewState: "approved", root })).not.toHaveProperty("error");
+    mkdirSync(join(dataDir, "skill-state", "dee"), { recursive: true });
+    writeFileSync(join(dataDir, "skill-state", "dee", "library-opt-out.json"), `${JSON.stringify(["every-standup"])}\n`);
+    expect(installSkill("ada", "chat", [{ path: "SKILL.md", content: md("review-prs", "Ada's own copy.") }])).toMatchObject({ name: "review-prs" });
+
+    const bots = [
+      { id: "ada", name: "Ada", assignedSkills: ["review-prs", "draft-notes"] },
+      { id: "bea", name: "Bea" },
+      { id: "cid", name: "Cid", hidden: true, assignedSkills: ["spare-one"] },
+      { id: "dee", name: "Dee" },
+    ];
+    const hidden = listWorkspaceSkillsSnapshot(bots, { dataDir, localAvailable: false });
+    expect(hidden.skills.map((skill) => skill.id)).not.toContain("library:bea:every-standup");
+
+    const snap = listWorkspaceSkillsSnapshot(bots, { dataDir, localAvailable: false, library: true });
+    const ids = snap.skills.map((skill) => skill.id);
+    expect(ids).toContain("bot:ada:review-prs");
+    expect(ids).not.toContain("library:ada:review-prs");
+    expect(ids).toContain("library:ada:draft-notes");
+    expect(ids).toContain("library:ada:every-standup");
+    expect(ids).toContain("library:bea:every-standup");
+    expect(ids).not.toContain("library:dee:every-standup");
+    expect(ids).not.toContain("library:bea:review-prs");
+    expect(ids).not.toContain("library:cid:spare-one");
+    expect(ids).not.toContain("library:ada:spare-one");
+    expect(snap.skills.find((skill) => skill.id === "library:ada:draft-notes")).toMatchObject({
+      origin: "bot",
+      containerId: "ada",
+      enabled: false,
+      editable: false,
+      readOnly: true,
+      scope: { allBots: false, departments: [], bots: ["ada"] },
+      source: "Team library",
+    });
+    expect(snap.skills.find((skill) => skill.id === "library:bea:every-standup")).toMatchObject({
+      containerId: "bea",
+      enabled: true,
+      description: "Write the standup.",
+    });
+    expect(readSkillItemFile("library:bea:every-standup", "SKILL.md", { dataDir })).toContain("Write the standup.");
+
+    const copied = copyExternalSkillToWorkspace("library:bea:every-standup", { allBots: false, departments: [], bots: ["bea"] }, { dataDir });
+    expect("error" in copied).toBe(false);
+    if ("error" in copied) return;
+    expect(copied.name).toBe("every-standup");
+    expect(readSkillItemFile(`ws:${copied.name}`, "SKILL.md", { dataDir })).toContain("Write the standup.");
   });
 
   it("discovers local, cloud, team cloud, and VPS devices and applies device-scoped skills", () => {

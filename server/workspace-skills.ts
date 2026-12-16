@@ -29,6 +29,7 @@ import {
 } from "./skill-folder.ts";
 import { entryExistsWithoutFollowing } from "./skill-storage.ts";
 import { skillUsageFor } from "./skill-usage.ts";
+import { librarySkillDirectory, librarySkillsForBot, readLibrarySkillFile, skillsLibraryRoot } from "./skill-library.ts";
 import { listSkills, readSkillFile, scanSkillText, type SkillListing } from "./skills.ts";
 import { ownSkillFiles } from "./skill-side-files.ts";
 import { buildScriptSkillMd, ensureSkillFrontmatter, slugifySkillName } from "./workspace-skills-archive.ts";
@@ -93,6 +94,7 @@ export interface WorkspaceBotSummary {
   name: string;
   section?: string;
   hidden?: boolean;
+  assignedSkills?: readonly string[];
 }
 
 export function workspaceSkillsRoot(dataDir: string = DATA_DIR): string {
@@ -243,6 +245,7 @@ export function listWorkspaceSkillsSnapshot(
     platform?: NodeJS.Platform;
     env?: Record<string, string | undefined>;
     devices?: SkillDeviceEntry[];
+    library?: boolean;
   } = {},
 ): WorkspaceSkillsSnapshot {
   const dataDir = options.dataDir ?? DATA_DIR;
@@ -254,9 +257,11 @@ export function listWorkspaceSkillsSnapshot(
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const botItems: WorkspaceSkillItem[] = [];
+  const libraryRoot = options.library ? skillsLibraryRoot(dataDir) : "";
   for (const bot of bots) {
     if (bot.hidden) continue;
-    for (const skill of listSkills(bot.id)) {
+    const own = listSkills(bot.id);
+    for (const skill of own) {
       if (skill.allBots) continue;
       const side = ownSkillFiles(bot.id, skill.name)?.map((f) => f.path) ?? [];
       botItems.push({
@@ -273,6 +278,29 @@ export function listWorkspaceSkillsSnapshot(
         readOnly: false,
         warnings: skill.warnings,
         files: ["SKILL.md", ...side.sort()],
+        containerId: bot.id,
+        importedAt: skill.importedAt,
+      });
+    }
+    if (!options.library) continue;
+    const owned = new Set(own.map((skill) => skill.name));
+    for (const skill of librarySkillsForBot(bot, bot.assignedSkills ?? [], owned, dataDir)) {
+      const side = (skill.files ?? []).filter((file) => file !== "SKILL.md");
+      botItems.push({
+        id: `library:${bot.id}:${skill.name}`,
+        name: skill.name,
+        description: skill.description,
+        origin: "bot",
+        source: skill.source,
+        sourceKind: "bot",
+        enabled: skill.enabled,
+        scope: { allBots: false, departments: [], bots: [bot.id] },
+        botOff: [],
+        editable: false,
+        readOnly: true,
+        warnings: skill.warnings,
+        files: ["SKILL.md", ...side],
+        diskPath: librarySkillDirectory(libraryRoot, skill.name),
         containerId: bot.id,
         importedAt: skill.importedAt,
       });
@@ -570,6 +598,14 @@ export function readSkillItemFile(
     const full = join(workspaceSkillDir(name, dataDir), rel);
     return readFileNoFollow(full, SKILL_FOLDER_LIMITS.fileBytes)?.toString("utf8") ?? null;
   }
+  if (id.startsWith("library:")) {
+    const name = id.split(":")[2];
+    if (!name || !isSkillName(name)) return null;
+    const root = skillsLibraryRoot(dataDir);
+    if (rel === "SKILL.md") return readLibrarySkillFile(name, root);
+    const full = join(librarySkillDirectory(root, name), rel);
+    return readFileNoFollow(full, SKILL_FOLDER_LIMITS.fileBytes)?.toString("utf8") ?? null;
+  }
   if (id.startsWith("bot:")) {
     const [, botId, name] = id.split(":");
     if (!botId || !name || !isSkillName(name)) return null;
@@ -658,6 +694,22 @@ export function copyExternalSkillToWorkspace(
   options: { dataDir?: string; home?: string; platform?: NodeJS.Platform; env?: Record<string, string | undefined> } = {},
 ): WorkspaceSkillItem | { error: string } {
   const dataDir = options.dataDir ?? DATA_DIR;
+  if (sourceId.startsWith("library:")) {
+    const name = sourceId.split(":")[2];
+    const root = skillsLibraryRoot(dataDir);
+    if (!name || !isSkillName(name) || !readLibrarySkillFile(name, root)) return { error: "Could not read that library skill." };
+    const files = readFolderFilesFromDisk(librarySkillDirectory(root, name));
+    if (!files.some((file) => file.path === "SKILL.md")) return { error: "Could not read that library skill." };
+    return installWorkspaceSkillFolder({
+      source: "Skills library",
+      sourceKind: "local",
+      files,
+      scope: targetScope,
+      autoEnableClean: true,
+      renameOnCollision: true,
+      dataDir,
+    });
+  }
   if (sourceId.startsWith("bot:")) {
     const [, botId, name] = sourceId.split(":");
     if (!botId || !name || !isSkillName(name)) return { error: "Invalid bot skill." };

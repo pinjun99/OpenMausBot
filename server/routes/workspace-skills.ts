@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { AppConfig } from "../config.ts";
 import { pluginCommands, pluginSkills, readPluginUpload, reviewPlugin, withoutPluginFiles } from "../plugin-folder.ts";
 import { fetchSkillFromSource, skillImportToken } from "../skill-fetch.ts";
+import { libraryGrantFor, listLibrarySkills, setLibrarySkillOptOut, skillsLibraryEnabled, unassignLibrarySkill } from "../skill-library.ts";
 import { SKILL_FOLDER_LIMITS, type SkillFolderFile } from "../skill-folder.ts";
 import { removeSkill, setSkillEnabled } from "../skills.ts";
 import type { Store } from "../store.ts";
@@ -57,7 +58,7 @@ const uploadedFileSchema = z.object({
 const PLUGIN_CHANGED = "The plugin changed after you reviewed it. Review it again.";
 
 export interface WorkspaceSkillsRouteDeps {
-  store: Pick<Store, "bots" | "bot">;
+  store: Pick<Store, "bots" | "bot" | "patchBot">;
   team: boolean;
   localAvailable: boolean;
   cloudHome?: boolean;
@@ -76,7 +77,12 @@ export function createWorkspaceSkillsRoutes(deps: WorkspaceSkillsRouteDeps): Rou
       let teamList: readonly TeamComputerRecord[] = [];
       try { teamList = teamComputers?.() ?? []; } catch {}
       const devices = listSkillDevices(store.bots, { cfg, localAvailable, cloudHome, teamComputers: teamList });
-      return json(res, 200, listWorkspaceSkillsSnapshot(store.bots, { dataDir, localAvailable, devices }));
+      return json(res, 200, listWorkspaceSkillsSnapshot(store.bots, {
+        dataDir,
+        localAvailable,
+        devices,
+        library: cfg ? skillsLibraryEnabled(cfg) : false,
+      }));
     }
 
     if (path === "/api/workspace-skills/create" && method === "POST") {
@@ -355,6 +361,28 @@ export function createWorkspaceSkillsRoutes(deps: WorkspaceSkillsRouteDeps): Rou
           if (parsed.data.botToggle) {
             const resToggle = setSkillEnabled(botId, name, parsed.data.botToggle.enabled);
             if ("error" in resToggle) return json(res, 422, { error: resToggle.error });
+          }
+          return json(res, 200, { ok: true });
+        }
+        if (id.startsWith("library:")) {
+          if (!cfg || !skillsLibraryEnabled(cfg)) return json(res, 404, { error: "skills library is not enabled" });
+          const [, botId, name] = id.split(":");
+          const bot = botId ? store.bot(botId) : undefined;
+          if (!bot || !name) return json(res, 404, { error: "No such bot skill." });
+          const enabled = parsed.data.botToggle?.botId === bot.id ? parsed.data.botToggle.enabled : parsed.data.enabled;
+          if (enabled === undefined) return json(res, 400, { error: "Invalid skill update." });
+          const assigned = bot.assignedSkills ?? [];
+          if (!enabled) {
+            const unassigned = unassignLibrarySkill(bot, name, assigned);
+            if ("absent" in unassigned) return json(res, 404, { error: "No such library skill." });
+            if ("assignedSkills" in unassigned) store.patchBot(bot.id, { assignedSkills: unassigned.assignedSkills });
+            return json(res, 200, { ok: true });
+          }
+          const listing = listLibrarySkills().find((skill) => skill.name === name);
+          if (!listing) return json(res, 404, { error: "No such library skill." });
+          setLibrarySkillOptOut(bot.id, name, false);
+          if (libraryGrantFor(bot, assigned.filter((skill) => skill !== name))(listing) === null && !assigned.includes(name)) {
+            store.patchBot(bot.id, { assignedSkills: [...assigned, name] });
           }
           return json(res, 200, { ok: true });
         }
