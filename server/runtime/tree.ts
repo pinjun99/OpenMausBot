@@ -113,6 +113,9 @@ export function path(store: RuntimeStore, n: Assignment): Assignment[] {
   return out;
 }
 
+export const under = (store: RuntimeStore, n: Assignment, ancestorId: string): boolean =>
+  path(store, n).some(a => a.id === ancestorId);
+
 /** Matches the "<status>: rerun <n>" detail restart reconciliation writes: a rerun anchors at the turn before the cut one. */
 export function lastStartedId(store: RuntimeStore, id: string): number {
   const events = store.events(id);

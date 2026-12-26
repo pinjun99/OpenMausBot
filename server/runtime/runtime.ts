@@ -7,7 +7,7 @@ import { composeEnvelope } from "./envelope.ts";
 import { assignmentLevel } from "./level.ts";
 import { requesterDecides } from "./questions.ts";
 import type { RuntimeStore } from "./store.ts";
-import { answersSender, asking, awaited, childrenSince, settledSince, clip, continuations, CUT_TWICE, duration, isTerminal, loopStop, nextGuard, outwardInterruption, ownsConversation, ownThread, path, restartNote, wakeOwner } from "./tree.ts";
+import { answersSender, asking, awaited, childrenSince, settledSince, clip, continuations, CUT_TWICE, duration, isTerminal, loopStop, nextGuard, outwardInterruption, ownsConversation, ownThread, path, restartNote, under, wakeOwner } from "./tree.ts";
 import { DEFAULT_LIMITS, STOPPED_BEFORE_RESUME, STOPPED_BEFORE_START, STOPPED_BY_USER, STOPPED_WITH_REQUEST, type Answerer, type Assignment, type Assignee, type Clock, type EndResult, type EnqueueRequest, type EnqueueResult, type EnvelopeNames,
   type EventKind, type InboxItem, type InboxKind, type Level, type Limits, type LiveEdge, type Origin, type Outcome, type Owner,
   type Reply, type Requester, type RunInput, type RunResult, type StatusView, type TurnRunner } from "./types.ts";
@@ -282,13 +282,12 @@ export class Runtime {
     return { ok: true, assignment: node, duplicate: false };
   }
 
-  /** How soon the next tick() matters: "busy" while work may move without a call in here (a turn, a queued or resumable
-   * assignment, a report to send); "parked" while live assignments only wait on a person, a teammate or a time limit. */
+  /** How soon the next tick() matters: "busy" while work may move without a call in here (a turn, a queued or resumable assignment, a report to send); "parked" while live assignments only wait on a person, a teammate or a time limit. */
   pace(): "busy" | "parked" | "idle" {
     if (!this.opened) this.open();
     if (this.reportDue.size > 0) return "busy";
     const live = this.store.all({ nonTerminal: true });
-    if (live.some(n => n.status === "resume" || ((n.status === "queued" || n.status === "running") && !this.away(n)))) return "busy";
+    if (live.some(n => (n.status === "queued" || n.status === "running" || n.status === "resume") && !this.away(n))) return "busy";
     if ([...this.turns.keys()].some(id => !live.some(n => n.id === id))) return "busy";
     return live.length > 0 ? "parked" : "idle";
   }
@@ -305,17 +304,15 @@ export class Runtime {
     }
   }
 
-  /** When each node was last seen held for a place that could not be reached, queued for it or running there, or first
-   * seen with that place back: no window counts time up to then. */
+  /** When each node was last seen held for a place that could not be reached, queued for it or running there, or first seen with that place back: no window counts time up to then. */
   private readonly heldAway = new Map<string, number>();
   /** The nodes whose place was away when last asked. */
   private readonly awayNow = new Set<string>();
 
   private away(n: Assignment): boolean {
-    if ((n.status !== "queued" && n.status !== "running") || this.runner.away === undefined) return false;
+    if ((n.status !== "queued" && n.status !== "running" && n.status !== "resume") || this.runner.away === undefined) return false;
     if (this.safe("away", () => this.runner.away!(n)) !== true) {
-      // The place is back: its windows start when that is first seen, not when it was last seen away. However long this
-      // look took to come (a slow disk, a busy host), the node is not expired by the look that finds its place again.
+      // The place is back: its windows start when that is first seen, not when it was last seen away. However long this look took to come (a slow disk, a busy host), the node is not expired by the look that finds its place again.
       if (this.awayNow.delete(n.id)) this.heldAway.set(n.id, this.clock.now());
       return false;
     }
@@ -335,7 +332,7 @@ export class Runtime {
     for (const snapshot of [...live].sort((a, b) => b.depth - a.depth)) {
       const n = this.store.get(snapshot.id);
       if (!n || isTerminal(n)) continue;
-      if (n.status === "queued" && !n.continuation && !this.away(n) && now - Math.max(this.since(n.lastActivityAt), this.heldAway.get(n.id) ?? 0) > this.limits.queueMs) {
+      if ((n.status === "queued" || n.status === "resume") && !n.continuation && !this.away(n) && now - Math.max(this.since(n.lastActivityAt), this.heldAway.get(n.id) ?? 0) > this.limits.queueMs) {
         this.cancelTree(n, n.executions > 0 ? "not resumed" : "never started", "failed", "expired");
       } else if (n.status === "needs_input" && n.decide && !requesterDecides(n) && now - n.lastActivityAt > this.limits.decideWaitMs) {
         this.notDecided(n);
@@ -360,14 +357,9 @@ export class Runtime {
     }
     for (const rootId of new Set(live.map(n => n.rootId))) {
       const root = this.store.get(rootId);
-      if (!root || isTerminal(root)) continue;
-      const anchor = Math.max(this.since(root.lastActivityAt), this.rootActivity.get(rootId) ?? 0);
-      if (now - anchor <= this.limits.stallMs) continue;
       const tree = this.store.all({ rootId });
-      if (tree.some(n => n.status === "needs_input" || (n.status === "queued" && (n.continuation !== undefined || this.away(n))) || (n.status === "running" && this.away(n))) || tree.some(n => this.pendingSettlements.has(n.id))) continue;
-      if (now - Math.max(anchor, ...tree.map(n => this.heldAway.get(n.id) ?? 0)) <= this.limits.stallMs) continue;
-      this.store.update(root, { kind: "stalled", at: now, detail: `no progress for ${duration(now - anchor)}` });
-      this.cancelTree(root, `no progress for ${duration(this.limits.stallMs)}`, "failed", "stalled");
+      const anchors = root && !isTerminal(root) ? [root] : tree.filter(n => !isTerminal(n) && n.parentId !== undefined && (!this.store.get(n.parentId) || isTerminal(this.store.get(n.parentId)!)));
+      for (const anchorNode of anchors) this.stallIdle(anchorNode, anchorNode.id === rootId ? tree : tree.filter(n => under(this.store, n, anchorNode.id)), now, anchorNode.id === rootId ? this.rootActivity.get(rootId) ?? 0 : 0);
     }
     for (const id of Array.from(this.reportDue)) {
       const n = this.store.get(id);
@@ -383,7 +375,7 @@ export class Runtime {
       if (due === "settled" && !n.parentId && (n.reply === "poll" || this.nothingToAnswer(n))) {
         this.settle(n, "completed", "done");
       } else {
-        n.status = "resume";
+        n.status = "resume"; n.lastActivityAt = now;
         this.store.update(n, { kind: "resume_due", at: now, detail: due === "settled" ? "resume" : "resume: a teammate asks" });
         this.touch(n);
       }
@@ -662,8 +654,7 @@ export class Runtime {
     this.store.update(n, { kind: "held", at: this.clock.now(), detail: clip(why, DETAIL_MAX) });
   }
 
-  /** The host saw activity on this running turn: its stall window restarts, and lastActivityAt
-   * catches up on the PROGRESS_WRITE_MS cadence so the stored row reads as live, not frozen at dispatch. */
+  /** The host saw activity on this running turn: its stall window restarts, and lastActivityAt catches up on the PROGRESS_WRITE_MS cadence so the stored row reads as live, not frozen at dispatch. */
   progress(id: string): void {
     const now = this.clock.now();
     const turn = this.turns.get(id);
@@ -788,10 +779,19 @@ export class Runtime {
     return { items, assignments };
   }
 
-  /** Shutdown began: dispatch nothing more; running turns are left for the
-   * next open() to find cut. */
+  /** Shutdown began: dispatch nothing more; running turns are left for the next open() to find cut. */
   close(): void {
     this.closing = true;
+  }
+
+  private stallIdle(anchorNode: Assignment, tree: Assignment[], now: number, extra: number): void {
+    const fresh = this.store.get(anchorNode.id); if (!fresh || isTerminal(fresh)) return;
+    const stamps = fresh.parentId ? tree.map(n => this.since(n.lastActivityAt)) : [this.since(fresh.lastActivityAt)];
+    const anchor = Math.max(...stamps, extra); if (now - anchor <= this.limits.stallMs) return;
+    if (tree.some(n => n.status === "needs_input" || (n.status === "queued" && n.continuation !== undefined) || ((n.status === "queued" || n.status === "resume" || n.status === "running") && this.away(n)) || this.pendingSettlements.has(n.id))) return;
+    if (now - Math.max(anchor, ...tree.map(n => this.heldAway.get(n.id) ?? 0)) <= this.limits.stallMs) return;
+    this.store.update(fresh, { kind: "stalled", at: now, detail: `no progress for ${duration(now - anchor)}` });
+    this.cancelTree(fresh, `no progress for ${duration(this.limits.stallMs)}`, "failed", "stalled");
   }
 
   private cancelTree(n: Assignment, reason: string, status: "failed" | "cancelled", outcome: Outcome): void {

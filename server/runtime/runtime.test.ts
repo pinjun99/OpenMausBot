@@ -308,6 +308,126 @@ describe("Runtime: one tree, one lane", () => {
     invariants(w);
   });
 
+  it("expires a reply-none child stuck in resume after queueMs, even when its root already completed", async () => {
+    const w = world(a => {
+      if (a.assignee.botId === "ops" && a.executions === 1) {
+        ok(w.runtime.enqueue({ ...toBot("helper", a.id, "Help"), requester: { kind: "bot_turn", botId: "ops", threadId: "ops-work" } }));
+        return { kind: "completed", text: "handed to helper" };
+      }
+      if (a.assignee.botId === "helper") return "hold";
+      return undefined;
+    }, { queueMs: 1_000, stallMs: 1e9 });
+    const root = w.runtime.begin(beginReq());
+    const notice = ok(w.runtime.enqueue(toBot("ops", root.id, "FYI", { mode: "notify" })));
+    expect(notice.reply).toBe("none");
+    w.runtime.end(root.id, { ok: true, text: "notified" });
+    expect(w.store.get(root.id)?.status).toBe("completed");
+    w.runtime.tick(); await flush();
+    w.runtime.tick();
+    const helper = w.store.children(notice.id)[0]!;
+    expect(w.store.get(notice.id)?.status).toBe("waiting");
+    expect(w.store.get(helper.id)?.status).toBe("running");
+    await w.runner.release(helper.id, { kind: "completed", text: "helped" });
+    w.runner.canStartAnswer = false;
+    w.runtime.tick();
+    expect(w.store.get(notice.id)?.status).toBe("resume");
+    w.clock.advance(1_001);
+    w.runtime.tick();
+    expect(w.store.get(notice.id)).toMatchObject({ status: "failed", outcome: "expired", outcomeDetail: "not resumed" });
+    expect(w.store.get(root.id)?.status).toBe("completed");
+    expect(w.store.all({ nonTerminal: true })).toEqual([]);
+    invariants(w);
+  });
+
+  it("gives a long wait a fresh queue window when it becomes resume, then expires it if it still cannot start", async () => {
+    const w = world(a => {
+      if (a.assignee.botId === "ops" && a.executions === 1) {
+        ok(w.runtime.enqueue({ ...toBot("helper", a.id, "Help"), requester: { kind: "bot_turn", botId: "ops", threadId: "ops-work" } }));
+        return { kind: "completed", text: "handed to helper" };
+      }
+      if (a.assignee.botId === "helper") return "hold";
+      return undefined;
+    }, { queueMs: 1_000, stallMs: 1e9 });
+    const root = w.runtime.begin(beginReq());
+    const notice = ok(w.runtime.enqueue(toBot("ops", root.id, "FYI", { mode: "notify" })));
+    w.runtime.end(root.id, { ok: true, text: "notified" });
+    w.runtime.tick(); await flush();
+    w.runtime.tick();
+    const helper = w.store.children(notice.id)[0]!;
+    expect(w.store.get(helper.id)?.status).toBe("running");
+    w.clock.advance(5_000);
+    await w.runner.release(helper.id, { kind: "completed", text: "helped" });
+    w.runner.canStartAnswer = false;
+    w.runtime.tick();
+    expect(w.store.get(notice.id)).toMatchObject({ status: "resume", lastActivityAt: w.clock.t });
+    w.clock.advance(999);
+    w.runtime.tick();
+    expect(w.store.get(notice.id)?.status).toBe("resume");
+    w.clock.advance(2);
+    w.runtime.tick();
+    expect(w.store.get(notice.id)).toMatchObject({ status: "failed", outcome: "expired", outcomeDetail: "not resumed" });
+    invariants(w);
+  });
+
+  it("stalls a detached reply-none subtree after stallMs once its root has completed", async () => {
+    const w = world(a => {
+      if (a.assignee.botId === "ops" && a.executions === 1) {
+        ok(w.runtime.enqueue({ ...toBot("helper", a.id, "Help"), requester: { kind: "bot_turn", botId: "ops", threadId: "ops-work" } }));
+        return { kind: "completed", text: "handed to helper" };
+      }
+      if (a.assignee.botId === "helper") return "hold";
+      return undefined;
+    }, { stallMs: 10_000, queueMs: 1e9, turnStallMs: 1e9 });
+    const root = w.runtime.begin(beginReq());
+    const notice = ok(w.runtime.enqueue(toBot("ops", root.id, "FYI", { mode: "notify" })));
+    w.runtime.end(root.id, { ok: true, text: "notified" });
+    w.runtime.tick(); await flush();
+    w.runtime.tick();
+    const helper = w.store.children(notice.id)[0]!;
+    expect(w.store.get(helper.id)?.status).toBe("running");
+    await w.runner.release(helper.id, { kind: "completed", text: "helped" });
+    w.runner.canStartAnswer = false;
+    w.runtime.tick();
+    expect(w.store.get(notice.id)?.status).toBe("resume");
+    w.clock.advance(9_999);
+    w.runtime.tick();
+    expect(w.store.get(notice.id)?.status).toBe("resume");
+    w.clock.advance(2);
+    w.runtime.tick();
+    expect(w.store.get(notice.id)).toMatchObject({ status: "failed", outcome: "stalled" });
+    expect(w.store.get(root.id)?.status).toBe("completed");
+    expect(w.store.events(notice.id).some(e => e.kind === "stalled")).toBe(true);
+    invariants(w);
+  });
+
+  it("does not stall a detached reply-none subtree while its running child still reports progress", async () => {
+    const w = world(a => {
+      if (a.assignee.botId === "ops" && a.executions === 1) {
+        ok(w.runtime.enqueue({ ...toBot("helper", a.id, "Help"), requester: { kind: "bot_turn", botId: "ops", threadId: "ops-work" } }));
+        return { kind: "completed", text: "handed to helper" };
+      }
+      if (a.assignee.botId === "helper") return "hold";
+      return undefined;
+    }, { stallMs: 10_000, queueMs: 1e9, turnStallMs: 1e9 });
+    const root = w.runtime.begin(beginReq());
+    const notice = ok(w.runtime.enqueue(toBot("ops", root.id, "FYI", { mode: "notify" })));
+    w.runtime.end(root.id, { ok: true, text: "notified" });
+    w.runtime.tick(); await flush();
+    w.runtime.tick();
+    const helper = w.store.children(notice.id)[0]!;
+    expect(w.store.get(notice.id)?.status).toBe("waiting");
+    expect(w.store.get(helper.id)?.status).toBe("running");
+    w.clock.advance(PROGRESS_WRITE_MS);
+    w.runtime.progress(helper.id);
+    w.clock.advance(9_000);
+    w.runtime.tick();
+    expect(w.store.get(notice.id)?.status).toBe("waiting");
+    expect(w.store.get(helper.id)?.status).toBe("running");
+    expect(w.store.get(root.id)?.status).toBe("completed");
+    invariants(w);
+    await w.runner.release(helper.id, { kind: "completed", text: "helped" });
+  });
+
   it("answers a parked question into the next turn and delivers what settled meanwhile", async () => {
     const w = world();
     let helperId = "";
