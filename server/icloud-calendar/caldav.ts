@@ -1,8 +1,8 @@
 // Talks CalDAV (RFC 4791) to iCloud: finds the account's calendars (its principal, then its calendar home, then the
 // calendars there), reads the events in a time range, and adds or changes an event. The Apple ID and app-specific password go only to https
-// addresses on icloud.com; every request reaches public addresses only (publicFetch).
+// addresses on icloud.com; every request reaches public addresses only.
 import { randomUUID } from "node:crypto";
-import { publicFetch } from "../host/routine-script-fetch.ts";
+import { calendarFetch } from "./fetch.ts";
 import { editEvent, type ICalChanges, type ICalEvent, type ICalNewEvent, parseEvents, utcStamp, writeEvent } from "./ical.ts";
 import { childNamed, childrenNamed, encodeXml, parseXml, type XmlNode } from "./xml.ts";
 
@@ -83,7 +83,7 @@ const within = (url: URL, base: URL) => url.origin === base.origin && url.pathna
 export function createCalDavClient(login: CalDavLogin, deps: CalDavDeps = {}) {
   const trusted = deps.trusted ?? isICloudAddress;
   const notICloud = (url: URL) => `The iCloud calendar server pointed to ${url.origin}, which isn't iCloud, so the Apple ID wasn't sent there.`;
-  const send = deps.send ?? ((request: CalDavRequest, redirects: { redirectRefusal(next: URL): string | null }) => publicFetch(request, { maxBytes: ANSWER_BYTES, ...redirects }));
+  const send = deps.send ?? ((request: CalDavRequest, redirects: { redirectRefusal(next: URL): string | null }) => calendarFetch(request, { maxBytes: ANSWER_BYTES, ...redirects }));
   const redirects = { redirectRefusal: (next: URL) => (trusted(next) ? null : notICloud(next)) };
   const authorization = `Basic ${Buffer.from(`${login.appleId}:${login.password}`).toString("base64")}`;
 
