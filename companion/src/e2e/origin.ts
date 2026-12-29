@@ -114,6 +114,8 @@ export function createE2EOrigin(
 ): E2EOrigin {
   // Gzipped like the tunnel listener: the relay hop is the person's home upload too.
   const server = createServer(gzipTunnelReplies(handle));
+  // Node 24's HTTP server ends the socket when the client half-closes unless this is set, which drops the response still being written.
+  Object.assign(server, { httpAllowHalfOpen: true });
   server.on("upgrade", upgrade);
   const guard = enforceDeadlines(server, deadlines);
   return {

@@ -23,6 +23,8 @@ import { decodeFrame, encodeFrame, GO_AWAY, Mux, PING_INTERVAL_MS, PING_TIMEOUT_
 
 /** A sender stops writing records while the socket holds more than this. */
 export const SEND_BUFFER_HIGH = 1024 * 1024;
+/** How long a stream may hold unsent bytes without sending any before it is closed. */
+export const STALLED_STREAM_MS = 120_000;
 /** When more than this has gone either way since the last answered ping, a ping or its answer may wait behind it, in a
  * socket or in the relay. */
 const BUSY_BYTES = 64 * 1024;
@@ -47,6 +49,7 @@ interface Timers {
   pingIntervalMs?: number;
   pingTimeoutMs?: number;
   handshakeDeadlineMs?: number;
+  stalledStreamMs?: number;
 }
 
 export interface ComputerSessionOptions<Id> extends Timers {
@@ -78,6 +81,7 @@ export class MuxStream extends Duplex {
   #pending: Buffer | null = null;
   #pendingDone: ((error?: Error | null) => void) | null = null;
   #ungranted = 0;
+  #stallTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(session: E2ESession<unknown>, streamId: number) {
     super({ allowHalfOpen: true, readableHighWaterMark: 256 * 1024 });
@@ -106,6 +110,7 @@ export class MuxStream extends Duplex {
   }
 
   override _destroy(error: Error | null, done: (error?: Error | null) => void): void {
+    this.#clearStall();
     const mux = this.#session.mux;
     if (mux?.has(this.streamId)) mux.reset(this.streamId);
     this.#session.forget(this.streamId);
@@ -134,16 +139,40 @@ export class MuxStream extends Duplex {
     const mux = this.#session.mux;
     while (this.#pending && this.#pending.length > 0) {
       if (!mux || !mux.has(this.streamId)) return void this.destroy(new Error("stream reset"));
-      if (this.#session.congested) return this.#session.whenDrained(() => this.flush());
-      
+      if (this.#session.congested) {
+        this.#armStall(false);
+        return this.#session.whenDrained(() => this.flush());
+      }
+
       const taken = mux.write(this.streamId, this.#pending);
-      if (taken === 0) return;
+      if (taken === 0) {
+        this.#armStall(false);
+        return;
+      }
       this.#pending = this.#pending.subarray(taken);
+      this.#armStall(true);
     }
+    this.#clearStall();
     const done = this.#pendingDone;
     this.#pending = null;
     this.#pendingDone = null;
     done?.();
+  }
+
+  #clearStall(): void {
+    if (this.#stallTimer) clearTimeout(this.#stallTimer);
+    this.#stallTimer = null;
+  }
+
+  #armStall(progress: boolean): void {
+    if (!this.#pending?.length || this.destroyed) return this.#clearStall();
+    if (this.#stallTimer && !progress) return;
+    this.#clearStall();
+    this.#stallTimer = setTimeout(() => {
+      this.#stallTimer = null;
+      if (this.#pending?.length && !this.destroyed) this.destroy();
+    }, this.#session.stalledStreamMs);
+    this.#stallTimer.unref?.();
   }
 }
 
@@ -186,6 +215,7 @@ export class E2ESession<Id> {
       pingIntervalMs: timers.pingIntervalMs ?? PING_INTERVAL_MS,
       pingTimeoutMs: timers.pingTimeoutMs ?? PING_TIMEOUT_MS,
       handshakeDeadlineMs: timers.handshakeDeadlineMs ?? HANDSHAKE_DEADLINE_MS,
+      stalledStreamMs: timers.stalledStreamMs ?? STALLED_STREAM_MS,
     };
     this.ready = new Promise((resolve, reject) => {
       this.#settleReady = (error) => (error ? reject(error) : resolve());
@@ -238,6 +268,10 @@ export class E2ESession<Id> {
 
   get mux(): Mux | null {
     return this.#mux;
+  }
+
+  get stalledStreamMs(): number {
+    return this.#timers.stalledStreamMs;
   }
 
   /** The phone side: the computer said, inside the encryption, that this device was removed. Only this, or a 4001 on
