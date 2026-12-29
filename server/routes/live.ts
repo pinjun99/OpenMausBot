@@ -8,6 +8,7 @@ import { LIVE_STANDBY_IDLE_SECONDS_MAX, LIVE_STANDBY_IDLE_SECONDS_MIN } from "..
 import { LiveCallBusyError, type LiveCallController } from "../live-call-controller.ts";
 import { LIVE_CODEX_REFUSAL } from "../live-access.ts";
 import { RELAY_POLL_MS } from "../live-fish.ts";
+import type { RequestAuth } from "../request-auth.ts";
 import { companionDeviceId } from "../request-credentials.ts";
 import { PASS, type RouteContext, type RouteHandler } from "./table.ts";
 
@@ -15,7 +16,7 @@ export interface LiveRouteDeps {
   calls: Pick<LiveCallController, "start" | "end" | "current" | "deviceRevoked"> & Partial<Pick<LiveCallController, "codexRefusal">>;
   /** The companion unpaired this phone: its closed-app alerts end too. */
   deviceRevoked?: (device: string) => void;
-  resolveTarget(botId: string, threadId: string | undefined): { botId: string; botName: string; threadId: string } | null;
+  resolveTarget(auth: RequestAuth, botId: string, threadId: string | undefined): { botId: string; botName: string; threadId: string } | null;
   settings(): LiveSettings;
   saveSettings(patch: { provider?: LiveProvider; azureEndpoint?: string; azureDeployment?: string; customEndpoint?: string; customModel?: string; voice?: string; geminiVoice?: string; geminiModel?: string; readTypedReplies?: boolean; freeTalk?: boolean; idleMinutes?: number; standby?: boolean; standbyIdleSeconds?: number; historyMessages?: number; historyMessageChars?: number; historyTotalChars?: number }): Promise<LiveSettings>;
   /** A running relayed (Fish Audio, Gemini or ElevenLabs) call's relay, only for the token its start answered with. */
@@ -93,7 +94,7 @@ export function createLiveRoutes(deps: LiveRouteDeps): RouteHandler {
     if (method === "POST" && path === "/api/live/session") {
       const parsed = sessionBody.safeParse(await bodyOf(req, readBody));
       if (!parsed.success) return json(res, 400, { error: "The call request was not valid." });
-      const target = deps.resolveTarget(parsed.data.botId, parsed.data.threadId);
+      const target = deps.resolveTarget(auth, parsed.data.botId, parsed.data.threadId);
       if (!target) return json(res, 404, { error: "That bot or chat does not exist." });
       try {
         const device = companionDevice(req);
@@ -101,7 +102,7 @@ export function createLiveRoutes(deps: LiveRouteDeps): RouteHandler {
           ...(parsed.data.relays ? { relays: parsed.data.relays } : {}), ...(parsed.data.verbatim ? { verbatim: true } : {}) });
         return json(res, 201, { call: started.call, transport: started.fish ?? started.gemini ?? started.elevenlabs ?? { type: "webrtc", sdp: started.sdp } });
       } catch (error) {
-        if (error instanceof LiveCallBusyError) return json(res, 409, { error: error.message, activeCall: error.call });
+        if (error instanceof LiveCallBusyError) return json(res, 409, { error: error.message, ...(error.call ? { activeCall: error.call } : {}) });
         if (error instanceof LiveSessionError) {
           return json(res, error.status, error.status === 409 ? { error: error.message, needsKey: true } : { error: error.message });
         }
@@ -112,11 +113,11 @@ export function createLiveRoutes(deps: LiveRouteDeps): RouteHandler {
     if (method === "POST" && path === "/api/live/call/end") {
       const parsed = endBody.safeParse(await bodyOf(req, readBody));
       if (!parsed.success) return json(res, 400, { error: "The request was not valid." });
-      const call = await deps.calls.end(parsed.data.callId);
+      const call = await deps.calls.end(parsed.data.callId, auth);
       return call ? json(res, 200, { call }) : json(res, 404, { error: "That call is not running." });
     }
 
-    if (method === "GET" && path === "/api/live/call") return json(res, 200, { call: deps.calls.current() });
+    if (method === "GET" && path === "/api/live/call") return json(res, 200, { call: deps.calls.current(auth) });
 
     if (method === "POST" && path === "/api/live/relay") {
       const parsed = relayBody.safeParse(await bodyOf(req, readBody));

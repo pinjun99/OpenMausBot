@@ -1,6 +1,8 @@
 // Who may hold a Live call through Azure OpenAI, a custom endpoint, Fish Audio, Gemini, ElevenLabs or Codex. LIVE_DATA_CHANNEL in live-call.ts says why Azure is
 // limited; on the relayed providers the harness hears the call only through its client's own reports (FishRelay in live-fish.ts).
+import { atLeast, type BotAccessLevel } from "../shared/bot-access.ts";
 import type { AppConfig } from "./config.ts";
+import { personKey } from "./person-key.ts";
 import type { RequestAuth } from "./request-auth.ts";
 import { liveProvider } from "./live-config.ts";
 
@@ -45,10 +47,35 @@ export function codexLiveCallRefusal(auth: RequestAuth, place: LiveCallPlace, av
   return azureLiveCallRefusal(auth, place, LIVE_CODEX_REFUSAL) ?? (available ? null : LIVE_CODEX_UNAVAILABLE);
 }
 
-/** The words for a session without the admin scope, which never reaches a Live route. Only the words: the request is refused either way. */
+/** The words for a session without the admin scope, when that session never reaches a Live route. */
 export function liveScopeRefusal(cfg: Pick<AppConfig, "live">, method: string, path: string): string | null {
   if (method.toUpperCase() !== "POST" || path !== "/api/live/session") return null;
   const provider = liveProvider(cfg.live);
   return provider === "codex" ? LIVE_CODEX_REFUSAL : provider === "azure" ? LIVE_AZURE_REFUSAL : provider === "fish" ? LIVE_FISH_REFUSAL : provider === "gemini" ? LIVE_GEMINI_REFUSAL
     : provider === "elevenlabs" ? LIVE_ELEVENLABS_REFUSAL : provider === "custom" ? LIVE_CUSTOM_REFUSAL : null;
+}
+
+/** Users may hold an OpenAI Live call on a Team Cloud only when the operator sets OMB_LIVE_MEMBERS=1. */
+export function memberLiveCallsOpen(teamCloud: boolean, env: NodeJS.ProcessEnv, cfg: Pick<AppConfig, "live">): boolean {
+  return teamCloud && env.OMB_LIVE_MEMBERS === "1" && liveScopeRefusal(cfg, "POST", "/api/live/session") === null;
+}
+
+export function liveCallStillOpen(
+  auth: RequestAuth,
+  botId: string,
+  threadId: string,
+  sessionLive: (sessionId: string) => boolean,
+  visible: { thread(threadId: string): boolean; level(botId: string): BotAccessLevel },
+): boolean {
+  if (auth.kind === "session" && !sessionLive(auth.session.id)) return false;
+  return visible.thread(threadId) && atLeast(visible.level(botId), "chat");
+}
+
+export function broadcastLiveCall(
+  frame: { kind: "live.call"; botId: string; threadId: string; call: unknown },
+  caller: RequestAuth,
+  send: (payload: typeof frame, options: { adminOnly: true } | { person: string }) => void,
+): void {
+  send(frame, { adminOnly: true });
+  if (caller.kind === "session" && !caller.scopes.includes("admin")) send(frame, { person: personKey(caller.session) });
 }

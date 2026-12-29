@@ -345,7 +345,7 @@ const SKILL_BURGER_PATHS_PATH = new RegExp(`^/api/skill-burgers/${SKILL_BURGER_N
 export const CLIENT_ALLOW: ReadonlyArray<{
   methods: readonly string[];
   path: RegExp;
-  feature?: "sharedComputers" | "perBotLocalVm";
+  feature?: "sharedComputers" | "perBotLocalVm" | "memberLiveCalls";
   memberOnly?: boolean;
 }> = [
   { methods: ["GET"], path: /^\/api\/auth\/session$/ },
@@ -500,6 +500,8 @@ export const CLIENT_ALLOW: ReadonlyArray<{
   { methods: ["GET"], path: /^\/api\/tts\/voices$/ },
   { methods: ["POST"], path: /^\/api\/tts\/prepare$/ },
   { methods: ["POST"], path: /^\/api\/tts\/speak$/ },
+  { methods: ["POST"], path: /^\/api\/live\/(?:session|call\/end)$/, feature: "memberLiveCalls", memberOnly: true },
+  { methods: ["GET"], path: /^\/api\/live\/call$/, feature: "memberLiveCalls", memberOnly: true },
   { methods: ["GET", "POST"], path: /^\/api\/automation-folders$/ },
   // routines: the input carries no cwd or permission field
   { methods: ["GET", "POST"], path: /^\/api\/routines$/ },
@@ -624,7 +626,7 @@ export const CLIENT_ALLOW: ReadonlyArray<{
 export function requiredScope(
   method: string,
   path: string,
-  features: { sharedComputers?: boolean; perBotLocalVm?: boolean } = {},
+  features: { sharedComputers?: boolean; perBotLocalVm?: boolean; memberLiveCalls?: boolean } = {},
   member = false,
 ): Scope {
   const upper = method.toUpperCase();
@@ -654,9 +656,10 @@ export const MAUSBOT_NEVER: readonly RegExp[] = [
   /^\/api\/team\/phone-pairing$/, /^\/api\/shared-computers(?:\/|$)/, /^\/api\/phones\/self(?:\/|$)/,
   // A bot's API key, and a sign-in that moves a bot in: credentials of their own that would outlive removing MausBot.
   /^\/api\/bots\/[\w-]+\/bot-api(?:\/|$)/, /^\/api\/team-move-in(?:\/|$)/,
+  /^\/api\/live(?:\/|$)/,
 ];
 
-export function mausbotMayReach(method: string, path: string, features: { sharedComputers?: boolean; perBotLocalVm?: boolean } = {}, member = false): boolean {
+export function mausbotMayReach(method: string, path: string, features: { sharedComputers?: boolean; perBotLocalVm?: boolean; memberLiveCalls?: boolean } = {}, member = false): boolean {
   if (MAUSBOT_ROUTES.some((rule) => rule.methods.includes(method.toUpperCase()) && rule.path.test(path))) return true;
   return !MAUSBOT_NEVER.some((never) => never.test(path)) && requiredScope(method, path, features, member) === "client";
 }
@@ -741,7 +744,7 @@ export interface ResolveOptions {
   /** Desktop capability over Electron's private child port: with it, every public loopback mutation must come through the desktop's web session. */
   loopbackMutationToken?: string;
   companionMutationToken?: string;
-  features?: { sharedComputers?: boolean; perBotLocalVm?: boolean };
+  features?: { sharedComputers?: boolean; perBotLocalVm?: boolean; memberLiveCalls?: boolean };
   /** Absent is `owner`; ignored while loopbackMutationToken is in force. */
   loopbackTrust?: LoopbackTrust;
   /** Under `service`: a per-launch secret from `openmausbot serve` over stdin (never env, which other children read); it opens only pairing codes. */

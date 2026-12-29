@@ -56,7 +56,7 @@ function deps(overrides: Partial<LiveRouteDeps> = {}): LiveRouteDeps & { saved: 
       current: () => call,
       deviceRevoked: vi.fn((device: string) => (device === "phone-1" ? { ...call, client: "ios" as const, status: "ending" as const } : null)),
     },
-    resolveTarget: (botId, threadId) => (botId === "bot1" && (threadId ?? "t1") === "t1" ? { botId, botName: "Ada", threadId: threadId ?? "t1" } : null),
+    resolveTarget: (_auth, botId, threadId) => (botId === "bot1" && (threadId ?? "t1") === "t1" ? { botId, botName: "Ada", threadId: threadId ?? "t1" } : null),
     settings: () => ({ configured: true, voice: "marin", readTypedReplies: true, idleMinutes: 5 }),
     fishRelay: () => null,
     saveSettings: vi.fn(async (patch: SettingsPatch): Promise<LiveSettings> => {
@@ -133,6 +133,10 @@ describe("live routes", () => {
     const refused = await request(busy, "POST", "/api/live/session", { botId: "bot1", sdp: "v=0", client: "ios" });
     expect(refused).toMatchObject({ status: 409, body: { activeCall: active } });
     expect(refused.body).not.toHaveProperty("needsKey");
+    const hidden = deps({ calls: { ...deps().calls, start: vi.fn(async () => { throw new LiveCallBusyError(null); }) } });
+    const busyHidden = await request(hidden, "POST", "/api/live/session", { botId: "bot1", sdp: "v=0", client: "ios" });
+    expect(busyHidden).toMatchObject({ status: 409, body: { error: "A Live call is already running." } });
+    expect(busyHidden.body).not.toHaveProperty("activeCall");
   });
   it("passes OpenAI's refusals through with their status and message", async () => {
     const refusal = deps({ calls: { ...deps().calls, start: vi.fn(async () => { throw new LiveSessionError("OpenAI rejected the API key. Check the key for Live calls.", 502); }) } });
@@ -243,6 +247,12 @@ describe("live routes", () => {
     expect(requiredScope("PATCH", "/api/live/settings")).toBe("admin");
     expect(requiredScope("POST", "/api/live/device-revoked")).toBe("admin");
     expect(requiredScope("POST", "/api/live/relay")).toBe("admin");
+    expect(requiredScope("POST", "/api/live/session", { memberLiveCalls: true }, true)).toBe("client");
+    expect(requiredScope("GET", "/api/live/call", { memberLiveCalls: true }, true)).toBe("client");
+    expect(requiredScope("POST", "/api/live/call/end", { memberLiveCalls: true }, true)).toBe("client");
+    expect(requiredScope("PATCH", "/api/live/settings", { memberLiveCalls: true }, true)).toBe("admin");
+    expect(requiredScope("POST", "/api/live/relay", { memberLiveCalls: true }, true)).toBe("admin");
+    expect(requiredScope("POST", "/api/live/session", { memberLiveCalls: true }, false)).toBe("admin");
   });
 
   describe("a call from a paired phone", () => {

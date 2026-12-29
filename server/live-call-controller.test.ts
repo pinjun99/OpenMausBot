@@ -2165,3 +2165,27 @@ describe("LiveCallController record", () => {
     await expect(t.start()).resolves.toBeTruthy();
   });
 });
+
+describe("a member's own Live call", () => {
+  const member = (email: string): RequestAuth => ({
+    kind: "session", via: "bearer", scopes: ["client"],
+    session: { id: `s-${email}`, email, scopes: ["client"] },
+  } as unknown as RequestAuth);
+  const ada = member("ada@acme.test");
+  const cleo = member("cleo@acme.test");
+
+  it("is shown and ended only for the person who started it, and a busy line names nobody else", async () => {
+    const t = setup({ personKey: (auth) => (auth.kind === "session" ? auth.session.email : "owner") });
+    const started = await t.controller.start({ auth: ada, ...BOT, client: "web", sdp: "offer-sdp" });
+    t.sockets.at(-1)!.open();
+    expect(t.controller.current(ada)).toMatchObject({ callId: started.call.callId });
+    expect(t.controller.current(cleo)).toBeNull();
+    expect(t.controller.current()).toMatchObject({ callId: started.call.callId });
+    await expect(t.controller.start({ auth: cleo, ...BOT, client: "web", sdp: "other" })).rejects.toMatchObject({ call: null });
+    expect(await t.controller.end(started.call.callId, cleo)).toBeNull();
+    expect(t.controller.current(ada)).toMatchObject({ callId: started.call.callId });
+    const ending = t.controller.end(started.call.callId, ada);
+    t.sockets.at(-1)!.receive({ type: "session.closed", reason: "close_requested" });
+    expect(await ending).toMatchObject({ status: "ended" });
+  });
+});

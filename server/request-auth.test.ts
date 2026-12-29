@@ -305,6 +305,17 @@ describe("scopes", () => {
     }
   });
 
+  it("lets a Team Cloud member start, read and end their own Live call only while memberLiveCalls is on", () => {
+    for (const [method, path] of [["POST", "/api/live/session"], ["POST", "/api/live/call/end"], ["GET", "/api/live/call"]] as const) {
+      expect(requiredScope(method, path, { memberLiveCalls: true }, true), `${method} ${path}`).toBe("client");
+      expect(requiredScope(method, path, { memberLiveCalls: true }, false), `${method} ${path} chat-only`).toBe("admin");
+      expect(requiredScope(method, path, { memberLiveCalls: false }, true), `${method} ${path} off`).toBe("admin");
+    }
+    for (const [method, path] of [["PATCH", "/api/live/settings"], ["POST", "/api/live/relay"], ["POST", "/api/live/device-revoked"]] as const)
+      expect(requiredScope(method, path, { memberLiveCalls: true }, true), `${method} ${path}`).toBe("admin");
+    expect(mausbotMayReach("POST", "/api/live/session", { memberLiveCalls: true }, true)).toBe(false);
+  });
+
   it("limits a client's bot and room edits to display fields, naming the field it refused", () => {
     expect(clientBotPatchViolation({ unread: true })).toBeNull();
     expect(clientBotPatchViolation({ pinned: true, color: "green" })).toBeNull();

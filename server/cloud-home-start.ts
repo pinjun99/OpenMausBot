@@ -51,6 +51,8 @@ const SERVER_ENV_NAMES = new Set([
   "OMB_CLOUD_LEGACY_ORIGINS",
   // The browser sandbox's runner (server/cloud-browser/runner.ts): bots' actions in one request each, off unless the Admin sets it on.
   "OMB_CLOUD_BROWSER_RUNNER",
+  // Users may hold a Live call (server/live-access.ts): off unless the operator sets it to 1.
+  "OMB_LIVE_MEMBERS",
   // The bot box switch (server/bot-box/detect.ts): the Admin may turn a home's box off for support.
   "OMB_BOT_BOX",
   // Tool caches into one folder in each bot box's HOME (server/bot-box/tool-caches.ts): off unless the Admin turns it on.

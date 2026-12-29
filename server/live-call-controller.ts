@@ -68,10 +68,10 @@ export interface LiveCallDeps {
   send(input: { auth: RequestAuth; botId: string; threadId: string; text: string; callId: string }): Promise<LiveSendResult>;
   respond(input: { auth: RequestAuth; threadId: string; requestId: string; behavior: "allow" | "deny" | "answer"; message?: string; callId?: string }): Promise<LiveRespondResult>;
   queued(botId: string, threadId: string, queueId: string): boolean;
-  signedIn?(auth: RequestAuth): boolean;
+  signedIn?(auth: RequestAuth, botId: string, threadId: string): boolean;
   personKey?(auth: RequestAuth): string | undefined;
   activity(botId: string, threadId: string): LiveActivity;
-  broadcast(frame: { kind: "live.call"; botId: string; threadId: string; call: LiveCallState | null }): void;
+  broadcast(frame: { kind: "live.call"; botId: string; threadId: string; call: LiveCallState | null }, caller: RequestAuth): void;
   /** `caller` is the request that started the call: only its own app window is sent the frame. */
   codexProgress?(frame: LiveCodexProgressFrame, caller: RequestAuth): void;
   /** `endpoint` null, or a `setupProblem`, refuses the call with that message (409). */
@@ -97,8 +97,9 @@ export interface LiveCallDeps {
 }
 
 export class LiveCallBusyError extends Error {
-  readonly call: LiveCallState;
-  constructor(call: LiveCallState) {
+  /** Null when the caller may not know whose call it is. */
+  readonly call: LiveCallState | null;
+  constructor(call: LiveCallState | null) {
     super("A Live call is already running.");
     this.call = call;
   }
@@ -198,8 +199,14 @@ export class LiveCallController {
     this.deps = deps;
   }
 
-  current(): LiveCallState | null {
-    return this.call && this.call.state.status !== "ended" ? { ...this.call.state } : null;
+  /** `asker` absent is an admin's view: a member is told only of a call of their own. */
+  current(asker?: RequestAuth): LiveCallState | null {
+    return this.call && this.call.state.status !== "ended" && this.shownTo(this.call, asker) ? { ...this.call.state } : null;
+  }
+
+  private shownTo(call: Call, asker: RequestAuth | undefined): boolean {
+    if (!asker || asker.scopes.includes("admin")) return true;
+    return call.personKey !== undefined && call.personKey === this.deps.personKey?.(asker);
   }
 
   codexRefusal(auth: RequestAuth, client: LiveClient = "desktop"): string | null {
@@ -232,7 +239,7 @@ export class LiveCallController {
     // A phone app runs a relayed session only when it says it can (`relays`); older phones are sent to the desktop app.
     if (relayed && (input.client === "ios" || input.client === "android") && !(relayed === "gemini" && input.relays?.includes("gemini"))) throw new LiveSessionError(relayed === "fish" ? LIVE_FISH_NEEDS_APP : relayed === "gemini" ? LIVE_GEMINI_NEEDS_APP : LIVE_ELEVENLABS_NEEDS_APP, 400);
     if (!relayed && !input.sdp) throw new LiveSessionError("The call request was not valid.", 400);
-    if (this.call && this.call.state.status !== "ended") throw new LiveCallBusyError({ ...this.call.state });
+    if (this.call && this.call.state.status !== "ended") throw new LiveCallBusyError(this.current(input.auth));
     if (input.device && this.revokedDevices.has(input.device)) throw new LiveCallSignedOutError();
     const key = settings.key.trim();
     const endpoint = settings.endpoint;
@@ -289,9 +296,9 @@ export class LiveCallController {
     return { call: state, sdp: session.sdp };
   }
 
-  async end(callId: string): Promise<LiveCallState | null> {
+  async end(callId: string, asker?: RequestAuth): Promise<LiveCallState | null> {
     const call = this.call;
-    if (!call || call.state.callId !== callId || call.state.status === "ended") return null;
+    if (!call || call.state.callId !== callId || call.state.status === "ended" || !this.shownTo(call, asker)) return null;
     await this.hangUp(call, "hung-up");
     return { ...call.state };
   }
@@ -467,7 +474,7 @@ export class LiveCallController {
   private checkIdle(call: Call): void {
     if (call.state.status !== "live" && call.state.status !== "connecting") return;
     // Talking keeps a call from idling out; it must not keep a signed-out person's call up.
-    if (this.deps.signedIn && !this.deps.signedIn(call.auth)) {
+    if (this.deps.signedIn && !this.deps.signedIn(call.auth, call.state.botId, call.state.threadId)) {
       this.endSignedOut(call, null);
       return;
     }
@@ -908,7 +915,7 @@ export class LiveCallController {
 
   private emit(call: Call): void {
     try {
-      this.deps.broadcast({ kind: "live.call", botId: call.state.botId, threadId: call.state.threadId, call: { ...call.state } });
+      this.deps.broadcast({ kind: "live.call", botId: call.state.botId, threadId: call.state.threadId, call: { ...call.state } }, call.auth);
     } catch {
       this.recordError(call, "broadcast");
     }

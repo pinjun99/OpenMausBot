@@ -50,9 +50,11 @@ The rest of this page is how the machine keeps people apart. In short, for an Ow
   gets a webhook by asking for one in chat, from a bot they can edit. Owners and Admins also get **Invite people**: in
   the list's ＋ menu and on the Team page, or, with the team layout off, under People in the sidebar, in its ＋ menu,
   under the team's name at the top of the account menu, and in Settings → People while nobody but admins is on the team.
-  Each opens the team's People page on the Cloud in their browser, where they sign in if that browser hasn't yet. With
-  Azure OpenAI chosen for Live calls, only an Owner or Admin can start one: a Member is told so in plain words and never
-  gets a call through another provider (`docs/verification/live-calls.md`).
+  Each opens the team's People page on the Cloud in their browser, where they sign in if that browser hasn't yet. Live
+  calls spend the server's key, so only an Owner or Admin can start one, unless the operator sets `OMB_LIVE_MEMBERS=1`:
+  then a Member calls the bots they can chat with, in the conversations they see, and is shown only their own call. That
+  goes for calls through OpenAI alone; with any other provider chosen, Azure OpenAI included, a Member is told in plain
+  words that calls are an admin's (`docs/verification/live-calls.md`).
 - **Conversations.** A bot's main chat is the team's: everyone the bot is shared with reads it, people who can
   only view the bot included, and whoever can use the bot writes in it. Teammates are in the @ list too, and whatever is
   addressed to one of them reaches their inbox (below, "One inbox per person"). "New conversation" is yours alone: no

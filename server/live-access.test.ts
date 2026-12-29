@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { teamRoleScopes, type TeamRole } from "./cloud-team.ts";
-import { azureLiveCallRefusal, codexLiveCallRefusal, elevenLabsLiveCallRefusal, fishLiveCallRefusal, geminiLiveCallRefusal, LIVE_AZURE_REFUSAL, LIVE_CODEX_REFUSAL, LIVE_CODEX_UNAVAILABLE, LIVE_ELEVENLABS_REFUSAL, LIVE_FISH_REFUSAL, LIVE_GEMINI_REFUSAL, liveScopeRefusal } from "./live-access.ts";
+import { azureLiveCallRefusal, codexLiveCallRefusal, elevenLabsLiveCallRefusal, fishLiveCallRefusal, geminiLiveCallRefusal, LIVE_AZURE_REFUSAL, LIVE_CODEX_REFUSAL, LIVE_CODEX_UNAVAILABLE, LIVE_ELEVENLABS_REFUSAL, LIVE_FISH_REFUSAL, LIVE_GEMINI_REFUSAL, liveScopeRefusal, memberLiveCallsOpen } from "./live-access.ts";
 import { requiredScope, resolveRequestAuth, type RequestAuth, type ResolveOptions } from "./request-auth.ts";
 import { SessionRegistry, type Scope, type SessionRecord } from "./sessions.ts";
 import { moveInRefusal } from "./team-move-in.ts";
@@ -186,6 +186,13 @@ describe("the words for a session without the admin scope", () => {
     for (const [method, path] of [["POST", LIVE], ["POST", "/api/live/call/end"], ["GET", "/api/live/call"], ["PATCH", "/api/live/settings"], ["POST", "/api/live/device-revoked"], ["POST", "/api/live/relay"]] as const) {
       expect(requiredScope(method, path), `${method} ${path}`).toBe("admin");
     }
+  });
+  it("opens member calls only on a Team Cloud with OMB_LIVE_MEMBERS=1 and OpenAI chosen", () => {
+    expect(memberLiveCallsOpen(true, { OMB_LIVE_MEMBERS: "1" }, {})).toBe(true);
+    expect(memberLiveCallsOpen(true, { OMB_LIVE_MEMBERS: "1" }, { live: { provider: "openai" } })).toBe(true);
+    expect(memberLiveCallsOpen(false, { OMB_LIVE_MEMBERS: "1" }, {})).toBe(false);
+    expect(memberLiveCallsOpen(true, {}, {})).toBe(false);
+    expect(memberLiveCallsOpen(true, { OMB_LIVE_MEMBERS: "1" }, { live: { provider: "gemini" } })).toBe(false);
   });
 });
 
