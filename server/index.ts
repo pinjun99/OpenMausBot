@@ -7814,7 +7814,7 @@ async function beginTurn(
             integrations.localComputer = containerComputerMcp(
               lazyRuntime,
               controlIntegration(bot.id, threadId, dispatchClaimId, scheduledAuto ? {} : { vmContainer: localVmTarget.containerName }),
-              localVmTarget, burgerDesk.enabled(), threadId,
+              localVmTarget, burgerDesk.enabled(), threadId, dispatchClaimId,
             );
             if (scheduledAuto) { integrations.localComputer.env.OMB_VM_DISCOVERY = CUA_DRIVER_VERSION; noteLocalVmDiscovery(threadId, CUA_DRIVER_VERSION); }
             const slot: AutoVmClaimSlot = {
@@ -7845,7 +7845,7 @@ async function beginTurn(
           integrations.localComputer = containerComputerMcp(
             claimed.runtime,
             controlIntegration(bot.id, threadId, dispatchClaimId, { vmContainer: claimed.target.containerName }),
-            claimed.target, burgerDesk.enabled(), threadId,
+            claimed.target, burgerDesk.enabled(), threadId, dispatchClaimId,
           );
           autoVmClaims.set(threadId, {
             owner: resourceOwner,
@@ -9722,7 +9722,7 @@ async function runClaimedGroupMemberTurn(
       integrations.localComputer = containerComputerMcp(
         vm.runtime,
         controlIntegration(readyBot.id, threadId, internalGeneration, { localVmTarget: target }),
-        target, false, threadId,
+        target, false, threadId, internalGeneration,
       );
     }
   } catch (error) {
@@ -12731,7 +12731,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const abort = new AbortController();
         res.once("close", () => { if (!res.writableEnded) abort.abort(); });
         // A boxed turn's VPS or Local VM computer is served from the host's own proxy; no Boat is named. Only a turn that mounted it reaches it.
-        if (internalCapability.boxId === undefined) return await boxedComputerMcpTurn({ body, res, json, botId: internalCapability.botId, threadId: internalCapability.threadId, generation: internalCapability.generation, claim: autoVmClaims.get(internalCapability.threadId), localVm: Boolean(internalCapability.vmContainer || internalCapability.localVmTarget), assertActive: requireActiveInternalCapability, takeSequence: () => sharedVm.takeSequence(), gate: (since) => computerCallGate(internalCapability, callSignal, undefined, since), personCame: (since) => callStanding(internalCapability, { arrived: null, since }) === "person", signal: callSignal });
+        if (internalCapability.boxId === undefined) return await boxedComputerMcpTurn({ body, res, json, botId: internalCapability.botId, threadId: internalCapability.threadId, generation: internalCapability.generation, claim: autoVmClaims.get(internalCapability.threadId), vmContainer: internalCapability.vmContainer ?? internalCapability.localVmTarget?.containerName, assertActive: requireActiveInternalCapability, takeSequence: () => sharedVm.takeSequence(), gate: (since) => computerCallGate(internalCapability, callSignal, undefined, since), personCame: (since) => callStanding(internalCapability, { arrived: null, since }) === "person", signal: callSignal });
         return json(res, 200, { result: await burgerDesk.cloud(internalCapability, body, cloudComputerRpc(body, {
           cfg, signal: abort.signal, folder: () => messageFileRootsForThread(internalCapability.botId, internalCapability.threadId)[0],
           boxId: () => internalCapability.boxId ?? claimedBoatId(internalCapability),

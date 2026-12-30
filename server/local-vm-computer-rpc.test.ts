@@ -12,7 +12,9 @@ import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { forgetLocalVmComputers, localVmComputerTools, localVmComputerTurn } from "./local-vm-computer-rpc.ts";
 
 const THREAD = "thread-vm-test";
+const GENERATION = "gen-vm-test";
 const TOKEN = "turn-capability-token";
+const CONTROL = { url: "http://127.0.0.1:8799/api/internal/computer-control?botId=bot", token: TOKEN };
 const HARNESS = "http://127.0.0.1:8799";
 
 const FAKE_CHILD = [
@@ -40,6 +42,7 @@ describe("the boxed Local VM's host-side proxy", () => {
   const relayed: Array<{ auth: string | null; body: { method?: string; params?: { name?: string } } }> = [];
   const gate = { held: false, blockedReason: "the person is holding the desktop right now" };
   let mountedThread = THREAD;
+  let mountedGeneration = GENERATION;
   const waiting = new Map<number, (message: unknown) => void>();
 
   const call = (method: string, params: unknown = {}, id = 1): Promise<any> => new Promise((resolve, reject) => {
@@ -50,7 +53,7 @@ describe("the boxed Local VM's host-side proxy", () => {
   });
 
   const serve = (tag: string) =>
-    localVmComputerTools(THREAD, { token: TOKEN }, HARNESS, {
+    localVmComputerTools(THREAD, GENERATION, CONTROL, HARNESS, {
       runtime: "docker", container: `omb-vm-${tag}`, command: process.execPath,
       args: [join(home, "fake-cua.mjs"), tag],
     });
@@ -71,6 +74,7 @@ describe("the boxed Local VM's host-side proxy", () => {
             res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(payload));
           },
           threadId: mountedThread,
+          generation: mountedGeneration,
           assertActive: () => {},
           takeSequence: () => 1,
           gate: async () => ({ held: gate.held, helpOpen: false, ...(gate.held ? { blockedReason: gate.blockedReason } : {}) }),
@@ -111,6 +115,7 @@ describe("the boxed Local VM's host-side proxy", () => {
     forgetLocalVmComputers();
     gate.held = false;
     mountedThread = THREAD;
+    mountedGeneration = GENERATION;
     serve("a");
   });
 
@@ -140,6 +145,13 @@ describe("the boxed Local VM's host-side proxy", () => {
 
   it("a turn of a thread with no Local VM answers 403", async () => {
     mountedThread = "other-thread";
+    const response = await fetch(harnessUrl + "/api/internal/computer/mcp", { method: "POST", body: JSON.stringify({ method: "tools/list" }) });
+    expect(response.status).toBe(403);
+    await response.text();
+  });
+
+  it("a later generation of the same thread cannot use the previous turn's Local VM mount", async () => {
+    mountedGeneration = "other-gen";
     const response = await fetch(harnessUrl + "/api/internal/computer/mcp", { method: "POST", body: JSON.stringify({ method: "tools/list" }) });
     expect(response.status).toBe(403);
     await response.text();

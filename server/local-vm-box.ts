@@ -18,10 +18,11 @@ export function containerComputerMcp(
   target: LocalVmTarget = SHARED_LOCAL_VM_TARGET,
   deskJournal = false,
   threadId?: string,
+  generation?: string,
 ): ReturnType<typeof mountContainerComputerMcp> {
   if (botBox.enabled()) {
-    if (!control || !threadId) throw Object.assign(new Error("The Local VM needs a turn capability while the bot box is on"), { status: 409, code: "bot_box" });
-    return localVmComputerTools(threadId, control, new URL(control.url).origin, localVmHostTarget(runtime, target));
+    if (!control || !threadId || !generation) throw Object.assign(new Error("The Local VM needs a turn capability while the bot box is on"), { status: 409, code: "bot_box" });
+    return localVmComputerTools(threadId, generation, control, new URL(control.url).origin, localVmHostTarget(runtime, target, deskJournal));
   }
   const mounted = mountContainerComputerMcp(runtime, control, target);
   return deskJournal && control ? { ...mounted, env: { ...mounted.env, OMB_COMPUTER_JOURNAL: "desk" } } : mounted;

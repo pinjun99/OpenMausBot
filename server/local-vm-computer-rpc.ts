@@ -25,6 +25,9 @@ const CONNECTION_LOST = "The Local VM's connection was interrupted. Take a fresh
 interface LocalVmHostTarget {
   runtime: Runtime;
   container: string;
+  generation: string;
+  control: { url: string; token: string };
+  journal?: "desk";
   discovery?: string;
   command?: string;
   args?: readonly string[];
@@ -42,6 +45,7 @@ interface Child {
   end(): void;
   runtime: Runtime;
   container: string;
+  generation: string;
 }
 
 const targets = new Map<string, LocalVmHostTarget>();
@@ -56,8 +60,10 @@ export function forgetLocalVmComputers(): void {
   queues.clear();
 }
 
-export function localVmComputerMounted(threadId: string): boolean {
-  return targets.has(threadId);
+/** True only when this thread's host bridge was mounted for this turn, and for the container the capability names. */
+export function localVmComputerServes(threadId: string, generation: string, container?: string): boolean {
+  const target = targets.get(threadId);
+  return Boolean(target && target.generation === generation && (container === undefined || target.container === container));
 }
 
 export function noteLocalVmDiscovery(threadId: string, discovery: string): void {
@@ -69,13 +75,14 @@ export function noteLocalVmDiscovery(threadId: string, discovery: string): void 
  * points at another one. Returns the mount a boxed engine starts instead of the stdio proxy. */
 export function localVmComputerTools(
   threadId: string,
-  control: { token: string },
+  generation: string,
+  control: { url: string; token: string },
   harnessUrl: string,
-  target: LocalVmHostTarget,
+  target: Omit<LocalVmHostTarget, "generation" | "control">,
 ): { command: string; args: string[]; env: Record<string, string>; platform: "linux" } {
-  targets.set(threadId, { ...target });
+  targets.set(threadId, { ...target, generation, control });
   const child = children.get(threadId);
-  if (child && (child.container !== target.container || child.runtime !== target.runtime)) dropChild(threadId);
+  if (child && (child.container !== target.container || child.runtime !== target.runtime || child.generation !== generation)) dropChild(threadId);
   return {
     command: process.execPath,
     args: [SPAWNED_PROXIES.harnessMcp, "computer"],
@@ -90,12 +97,14 @@ const wasStopped = (result: Record<string, unknown>) => (result.content as { tex
 const unanswered = (text: string) => Object.assign(new Error(text), { unanswered: true });
 
 /** Serves the internal computer calls of a boxed Local VM turn from the host's proxy, and always ends the response:
- * 403 when that thread has none mounted. A tools/call passes `gate` when its turn comes in the thread's queue. */
+ * 403 when that thread has none mounted for this generation. A tools/call passes `gate` when its turn comes in the thread's queue. */
 export async function localVmComputerTurn(turn: {
   body: { method?: unknown; params?: unknown };
   res: ServerResponse;
   json(res: ServerResponse, status: number, payload: unknown): void;
   threadId: string;
+  generation: string;
+  vmContainer?: string;
   assertActive(): void;
   takeSequence(): number;
   gate(since: number): Promise<ControlState>;
@@ -103,7 +112,7 @@ export async function localVmComputerTurn(turn: {
   signal?: AbortSignal;
 }): Promise<void> {
   const method = turn.body.method;
-  if ((method !== "tools/list" && method !== "tools/call") || !targets.has(turn.threadId)) {
+  if ((method !== "tools/list" && method !== "tools/call") || !localVmComputerServes(turn.threadId, turn.generation, turn.vmContainer)) {
     turn.json(turn.res, 403, { error: "this turn has no Local VM" });
     return;
   }
@@ -172,7 +181,7 @@ function dropChild(threadId: string): void {
 
 function childFor(threadId: string, target: LocalVmHostTarget): Promise<Child> {
   const known = children.get(threadId);
-  if (known && known.container === target.container && known.runtime === target.runtime) return Promise.resolve(known);
+  if (known && known.container === target.container && known.runtime === target.runtime && known.generation === target.generation) return Promise.resolve(known);
   if (known) dropChild(threadId);
   const child = openChild(threadId, target);
   children.set(threadId, child);
@@ -197,6 +206,9 @@ function openChild(threadId: string, target: LocalVmHostTarget): Child {
       ...process.env,
       PATH: augmentedPath(),
       ...AGENTS_NODE_FLAG,
+      OMB_CONTROL_URL: target.control.url,
+      OMB_CONTROL_TOKEN: target.control.token,
+      ...(target.journal ? { OMB_COMPUTER_JOURNAL: target.journal } : {}),
       ...(target.discovery ? { OMB_VM_DISCOVERY: target.discovery } : {}),
     },
   });
@@ -255,10 +267,10 @@ function openChild(threadId: string, target: LocalVmHostTarget): Child {
     proc.stdin?.end();
     setTimeout(() => proc.kill("SIGKILL"), CHILD_END_MS).unref();
   };
-  const self: Child = { proc, ready, rpc, end, runtime: target.runtime, container: target.container };
+  const self: Child = { proc, ready, rpc, end, runtime: target.runtime, container: target.container, generation: target.generation };
   return self;
 }
 
-export function localVmHostTarget(runtime: Runtime, target: LocalVmTarget, discovery?: string): LocalVmHostTarget {
-  return { runtime, container: target.containerName, ...(discovery ? { discovery } : {}) };
+export function localVmHostTarget(runtime: Runtime, target: LocalVmTarget, journal = false, discovery?: string): Omit<LocalVmHostTarget, "generation" | "control"> {
+  return { runtime, container: target.containerName, ...(journal ? { journal: "desk" as const } : {}), ...(discovery ? { discovery } : {}) };
 }

@@ -3,7 +3,7 @@ import type { ServerResponse } from "node:http";
 
 import type { AutoVmClaimSlot } from "./auto-vm-claims.ts";
 import type { ControlState } from "./control-client.ts";
-import { localVmComputerMounted, localVmComputerTurn } from "./local-vm-computer-rpc.ts";
+import { localVmComputerServes, localVmComputerTurn } from "./local-vm-computer-rpc.ts";
 import { vpsComputerTurn } from "./vps-computer-rpc.ts";
 
 export async function boxedComputerMcpTurn(turn: {
@@ -14,7 +14,7 @@ export async function boxedComputerMcpTurn(turn: {
   threadId: string;
   generation: string;
   claim: AutoVmClaimSlot | undefined;
-  localVm: boolean;
+  vmContainer?: string;
   assertActive(): void;
   takeSequence(): number;
   gate(since: number): Promise<ControlState>;
@@ -29,10 +29,11 @@ export async function boxedComputerMcpTurn(turn: {
     });
     return;
   }
-  if (localVmComputerMounted(turn.threadId) && (turn.localVm || (claimed && turn.claim?.localVm))) {
+  const namedVm = Boolean(turn.vmContainer);
+  if (localVmComputerServes(turn.threadId, turn.generation, turn.vmContainer) && (namedVm || (claimed && turn.claim?.localVm))) {
     await localVmComputerTurn({
-      body: turn.body, res: turn.res, json: turn.json, threadId: turn.threadId, assertActive: turn.assertActive,
-      takeSequence: turn.takeSequence, gate: turn.gate, personCame: turn.personCame, signal: turn.signal,
+      body: turn.body, res: turn.res, json: turn.json, threadId: turn.threadId, generation: turn.generation, vmContainer: turn.vmContainer,
+      assertActive: turn.assertActive, takeSequence: turn.takeSequence, gate: turn.gate, personCame: turn.personCame, signal: turn.signal,
     });
     return;
   }
