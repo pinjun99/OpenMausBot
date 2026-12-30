@@ -69,6 +69,10 @@ that leads there is rolled back by `deploy/update.sh`), and the log says so at e
 host needs, after preparing the host with `deploy/box/prepare-host.sh`. A self-hosted server's admin sees the state in
 Settings, under Updates (`botSandbox` in `/api/config`, sent only by the server image or with `required`).
 
+A Coolify or other managed-Docker install that already owns ports 80/443 does not run `deploy/install.sh`. Prepare the
+host once with `sudo sh deploy/box/prepare-host.sh`, then give the server container the four `security_opt` lines and
+`OMB_BOT_BOX=required` from `deploy/box/compose.box.yaml`. Keep whatever reverse proxy already terminates TLS.
+
 With `required`, three more things refuse every spawn rather than let it run in a box that may not hold, each with its
 reason in the log and in Settings, until the server starts again without it:
 
@@ -228,7 +232,7 @@ planted there: Codex's account and catalog reads name OpenAI's provider (a plant
 `OMB_CLAUDE_INHERIT_USER_CONFIG` says (a call that loads the person's settings runs their `apiKeyHelper` and hooks).
 `server/drivers/planted-home-config.test.ts`, with `OMB_REAL_ENGINE_CHECKS=1`, runs the real CLIs against a planted HOME.
 
-- **Local VM (Docker) computer use.** The computer MCP talks to the Local VM over the host's Docker socket. The box does not expose that socket (mounting it would be root-equivalent on the host), so with the bot box on a Local VM turn fails early with a clear message instead of "MCP server exited". Use this computer, a Cloud computer, or turn the box off for Local VM work.
+- **Local VM (Docker) computer use.** The computer MCP talks to the Local VM over the host's Docker socket. The box does not expose that socket (mounting it would be root-equivalent on the host). With the bot box on, a Local VM turn keeps that bridge on the host and the boxed engine reaches it through the harness gate, the same way a boxed VPS turn does. The server container still needs the Docker (or Podman) socket for Local VM work; a confined command does not.
 
 - The engine's own subscription login is in its box, because the engine runs there and refreshes it; any program the
   bot runs in that box can read it. API keys stay in the environment until the credential broker (T0b) replaces them
