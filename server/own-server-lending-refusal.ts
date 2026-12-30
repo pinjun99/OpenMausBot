@@ -5,11 +5,26 @@
 import { theirComputer } from "./lent-computers.ts";
 import type { LentPlatform } from "./lent-computers.ts";
 
+type Lent = ReadonlyArray<{ name: string; platform: LentPlatform | null; online: boolean; lastSeenAt: number }>;
+export type OwnServerLendingTurn = { room: boolean; verified: boolean };
+
 /** `lent`: the computers the one owner lends this server now; none, and there is nothing to explain. */
-export function ownServerLendingRefusal(lent: ReadonlyArray<{ name: string; platform: LentPlatform | null; online: boolean; lastSeenAt: number }>): { unavailable: string; say: string } | null {
+export function ownServerLendingRefusal(lent: Lent, turn: OwnServerLendingTurn = { room: false, verified: false }): { unavailable: string; say: string } | null {
   const named = lent[0];
   if (!named) return null;
   const { theirs, device } = theirComputer(lent);
+  if (turn.room) {
+    if (turn.verified) {
+      return {
+        unavailable: `This conversation can't use ${theirs}: a room can't use it. Ask for it in a direct conversation with this bot. Tell them so in one sentence with the say field, and don't use another place instead unless they ask.`,
+        say: `A room can't use your ${device}. Ask for it in a direct conversation with this bot.`,
+      };
+    }
+    return {
+      unavailable: `This conversation can't use ${theirs}: this room turn's sender could not be verified. Ask for it yourself in a direct conversation with this bot. Tell them so in one sentence with the say field, and don't use another place instead unless they ask.`,
+      say: `This room turn's sender could not be verified, so it can't use your ${device}. Ask for it yourself in a direct conversation with this bot.`,
+    };
+  }
   if (!named.online) {
     const offlineFor = Math.max(1, Math.round((Date.now() - named.lastSeenAt) / 60_000));
     return {

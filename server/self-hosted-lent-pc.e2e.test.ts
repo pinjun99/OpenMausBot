@@ -120,6 +120,37 @@ it("tells a conversation a routine started why it can't use the lent PC, instead
   expect(listed.say).toBe("Only a conversation you start yourself can use your PC. Ask for it in a new conversation with this bot.");
 }, 60_000);
 
+it("tells a human-started room mention that a room can't use the lent PC, without a new-conversation step or unverified online status", async () => {
+  const bot = (await api("POST", "/api/bots", { name: "Room helper" }, asOwner)).body.bot as { id: string };
+  const room = (await api("POST", "/api/groups", {
+    name: "Desk", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "mentions" } },
+  }, asOwner)).body.group as { id: string; threadId: string };
+  const ask = async () => {
+    const turn = await turnFor(async () => {
+      expect((await api("POST", `/api/groups/${room.id}/messages`, {
+        text: "@Room helper is my PC available?", mentions: [bot.id],
+      }, asOwner)).status).toBe(202);
+    });
+    const tools = await agentTools(turn);
+    const listed = JSON.parse((await tools.call("list_shared_computers")).content[0]!.text) as { computers: unknown[]; unavailable?: string; say?: string };
+    const refused = await tools.call("shared_computer", { computer_id: PC.id, action: "computer_tools" });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]!.text).toContain("a room can't use it");
+    return listed;
+  };
+  const first = await ask();
+  expect(first.computers).toEqual([]);
+  expect(first.say).toBe("A room can't use your PC. Ask for it in a direct conversation with this bot.");
+  expect(first.unavailable).toContain("a room can't use it");
+  expect(first.say).not.toContain("new conversation");
+  expect(first.unavailable).not.toContain("not offline");
+  expect(first.unavailable).not.toMatch(/offline/u);
+  expect((await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId }, asOwner)).status).toBe(200);
+  const again = await ask();
+  expect(again.computers).toEqual([]);
+  expect(again.say).toBe(first.say);
+}, 60_000);
+
 it("lets a routine the person saved with the opt-in use the lent PC on their own server", async () => {
   const bot = (await api("POST", "/api/bots", { name: "Lender" }, asOwner)).body.bot as { id: string };
   const turn = await turnFor(async () => {

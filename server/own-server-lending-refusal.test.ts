@@ -38,4 +38,23 @@ describe("the refusal a server of one person's own gives for the person's lent c
   it("answers nothing when the person lends this server no computer", () => {
     expect(ownServerLendingRefusal([])).toBeNull();
   });
+
+  it("tells a verified room turn that a room can't use the PC, without a new-conversation step or online status", () => {
+    const refused = ownServerLendingRefusal([lent()], { room: true, verified: true });
+    expect(refused?.unavailable).toContain("a room can't use it");
+    expect(refused?.say).toBe("A room can't use your PC. Ask for it in a direct conversation with this bot.");
+    for (const sentence of [refused?.unavailable, refused?.say]) {
+      expect(sentence).not.toContain("new conversation");
+      expect(sentence).not.toContain("not offline");
+      expect(sentence).not.toMatch(/offline/u);
+    }
+  });
+
+  it("tells an unverified room turn that the sender could not be verified, and still withholds the PC", () => {
+    const refused = ownServerLendingRefusal([lent()], { room: true, verified: false });
+    expect(refused?.say).toBe("This room turn's sender could not be verified, so it can't use your PC. Ask for it yourself in a direct conversation with this bot.");
+    expect(refused?.unavailable).toContain("could not be verified");
+    expect(refused?.say).not.toContain("new conversation");
+    expect(refused?.unavailable).not.toContain("not offline");
+  });
 });
