@@ -140,7 +140,8 @@ still live. Writes from OpenMausBot itself never interleave with this; an
 editor or a shell saving `memory/archive.md` in the same instant can still
 win, so the archive is read again just before the write. `replace` and
 `remove` change `MEMORY.md` only. Lines you wrote by hand (no date), health
-and safety facts, and the entry just written never move. The bot is told which
+and safety facts, and the entry just written never move. Dated entries still
+move when those remaining lines keep the file over the budget. The bot is told which
 entries moved (the first few, and how many), so it can add back anything that
 should stay loaded. One entry is at most 1,000 characters and 20 lines, so a
 single note cannot push the rest out. The gauge

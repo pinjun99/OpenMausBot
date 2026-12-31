@@ -542,7 +542,6 @@ function makeRoom(text: string, today: string, keep: string | undefined): { text
   const size = (e: { text: string }) => Buffer.byteLength(e.text, "utf8") + 1;
   let lines = memoryLineCount(text);
   let bytes = Buffer.byteLength(text, "utf8");
-  if (lines - order.reduce((sum, e) => sum + e.end - e.line, 0) > MEMORY_MAX_LINES || bytes - order.reduce((sum, e) => sum + size(e), 0) > MEMORY_MAX_BYTES) return { text, moved: [] };
   const out: typeof order = [];
   for (const e of order) {
     if (lines <= MEMORY_MAX_LINES && bytes <= MEMORY_MAX_BYTES) break;

@@ -472,9 +472,27 @@ describe("workspace", () => {
     expect(archive()).toBe("");
     const dated = ["- 2026-09-01 · The staging host is kestrel", "- 2026-09-02 · Deploys go out on Tuesdays"];
     writeMemoryFile(BOT, `${[...dated, ...hand].join("\n")}\n`);
-    expect(updateMemory(BOT, { action: "append", text: "also saved" }, { now })).toMatchObject({ ok: true, truncated: true, moved: [] });
-    expect(readMemoryFile(BOT).text.startsWith(`${dated.join("\n")}\n`)).toBe(true);
-    expect(archive()).toBe("");
+    expect(updateMemory(BOT, { action: "append", text: "also saved" }, { now })).toMatchObject({ ok: true, truncated: true, moved: dated });
+    expect(readMemoryFile(BOT).text).toBe(`${hand.join("\n")}\n- 2026-10-03 · also saved\n`);
+    expect(archive()).toBe("- 2026-09-01 · The staging host is kestrel · moved 2026-10-03\n- 2026-09-02 · Deploys go out on Tuesdays · moved 2026-10-03\n");
+  });
+
+  it("still archives dated entries when health facts keep MEMORY.md over the byte budget", () => {
+    const now = new Date(2026, 11, 31, 12);
+    const core = Array.from({ length: 30 }, (_, i) => `- 2026-12-01 · health fact ${i} ${"h".repeat(850)}`);
+    const dated = Array.from({ length: 25 }, (_, i) => `- 2026-12-02 · ordinary fact ${i} ${"o".repeat(850)}`);
+    writeMemoryFile(BOT, `${[...core, ...dated].join("\n")}\n`);
+    const before = readMemoryFile(BOT).text;
+    expect(memoryLineCount(before)).toBeLessThan(MEMORY_MAX_LINES);
+    expect(Buffer.byteLength(before, "utf8")).toBeGreaterThan(MEMORY_MAX_BYTES);
+    const saved = updateMemory(BOT, { action: "append", text: "newest ordinary fact" }, { now });
+    expect(saved.ok && saved.moved.length).toBeGreaterThan(0);
+    const text = readMemoryFile(BOT).text;
+    expect(text).toContain("health fact 0");
+    expect(text).toContain("newest ordinary fact");
+    expect(text).not.toContain("ordinary fact 0");
+    expect(archive()).toMatch(/ordinary fact 0 o+ · moved 2026-12-31/);
+    expect(archive()).not.toContain("health fact");
   });
 
   it.each(["\n", "\r\n"])("keeps a newly appended %j code block when the remaining space is too small", (newline) => {
