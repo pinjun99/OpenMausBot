@@ -92,6 +92,7 @@ describe("the v1 view in the stream's words", () => {
     expect(jpegSize(new Uint8Array([0x00, 0x01]))).toBeNull();
     expect(browserFrameSize(1280, 720, 1280, 720)).toEqual({ width: 1280, height: 720 });
     expect(browserFrameSize(1280, 577, 1280, 720)).toEqual({ width: 1280, height: 577 });
+    expect(browserFrameSize(2560, 1440, 1280, 720)).toEqual({ width: 1280, height: 720 });
   });
 });
 

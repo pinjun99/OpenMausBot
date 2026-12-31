@@ -20,10 +20,10 @@ import { subscribeHeartbeat } from "./sse-fanout.ts";
 import { writeBytes } from "./write-bytes.ts";
 
 const execute = promisify(execFile);
-/** A frame of the largest page the view sizes (MAX_PAGE_PIXELS) is up to about 2.8 MB of base64 for a page of noise, and two
+/** A 2x frame of the largest page the view sizes (MAX_PAGE_PIXELS) is up to about 5.1 MB of base64 for a page of noise, and two
  * may be on their way to a view at once. */
-const MAX_FRAME = 4 * 1024 * 1024;
-const MAX_BUFFER = 8 * 1024 * 1024;
+const MAX_FRAME = 8 * 1024 * 1024;
+const MAX_BUFFER = 16 * 1024 * 1024;
 const HEARTBEAT_MS = 10_000;
 const COMMAND_TIMEOUT_MS = 30_000;
 const BUSY_RETRY_MS = [1_000, 2_000, 5_000];

@@ -151,7 +151,7 @@ describe("the Chrome launcher", () => {
     const script = readFileSync(chrome.path, "utf8");
     expect(script).toContain(`exec '${machine.chrome}' "$@"`);
     expect(script).toContain(`'--user-agent=${identity("155").userAgent}'`);
-    expect(script).toContain("'--screen-info={1440x900}'");
+    expect(script).toContain("'--screen-info={1440x900 devicePixelRatio=1}'");
     expect(script).toContain(`HOME='${userInfo().homedir}'`);
     expect(script).toContain("'--use-mock-keychain'");
     expect(chrome.describe()).toBe("Google Chrome 155 (installed)");
@@ -509,7 +509,7 @@ describe("the Chrome launcher", () => {
     expect(chrome.env()).toEqual({ AGENT_BROWSER_EXECUTABLE_PATH: machine.windowless, AGENT_BROWSER_HIDE_SCROLLBARS: "0" });
     await chrome.ready(headless(chrome.path));
     expect(readFileSync(join(dirname(machine.windowless), "chrome-launcher.args"), "utf8").split("\r\n")).toEqual([
-      machine.exe, "--disable-blink-features=AutomationControlled", `--user-agent=${identity("155").userAgent}`, "--screen-info={1536x864}", "",
+      machine.exe, "--disable-blink-features=AutomationControlled", `--user-agent=${identity("155").userAgent}`, "--screen-info={1536x864 devicePixelRatio=1}", "",
     ]);
     expect(existsSync(machine.batch)).toBe(false);
     const next = machine.start();

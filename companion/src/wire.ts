@@ -29,9 +29,9 @@ export const isJson = (contentType: string | undefined): boolean => {
   return media === "application/json" || media.endsWith("+json");
 };
 
-/** Above the harness's 3 MiB browser-live frame cap (`MAX_FRAME`), with
+/** Above the harness's 8 MiB browser-live frame cap (`MAX_FRAME`), with
  * headroom for the JSON and SSE wrapping. */
-export const MAX_SSE_EVENT_BYTES = 4 * 1024 * 1024;
+export const MAX_SSE_EVENT_BYTES = 9 * 1024 * 1024;
 
 /**
  * Scrubs each event's `data:` payload and leaves everything else as it arrived:

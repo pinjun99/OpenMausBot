@@ -137,8 +137,9 @@ describe("page health and browser steps on the real engine", () => {
     const opened = await call("open", { url: `${base}/` });
     expect(opened.join("\n")).toContain('1 console error: "Boom on load: x is undefined"');
     expect(opened.at(-1)).toMatch(/^Recorded as step \d+\.$/u);
-    expect(jpegSize(picture(last()))).toEqual({ width: 1280, height: 720 });
-    expect(last().page).toMatchObject({ url: `${base}/`, viewport: { w: 1280, h: 720, dpr: 1 } });
+    const dpr = last().page?.viewport?.dpr ?? 1;
+    expect(jpegSize(picture(last()))).toEqual({ width: 1280 * dpr, height: 720 * dpr });
+    expect(last().page).toMatchObject({ url: `${base}/`, viewport: { w: 1280, h: 720, dpr } });
 
     // The click's POST answers 500 after 300 ms, then the page throws: one call reports both.
     const clicked = (await call("click", { selector: "#signup" })).join("\n");

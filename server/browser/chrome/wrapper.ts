@@ -7,9 +7,11 @@ import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import { writeFileAtomic } from "../../atomic.ts";
+import { displayScreen } from "../display.ts";
 import { credentialStoreFlags } from "../egress/gate.ts";
+import { screenInfo, SERVER_SCREEN as DISPLAY_SCREEN } from "./flags.ts";
 
-export interface Screen { width: number; height: number }
+export interface Screen { width: number; height: number; deviceScaleFactor?: number }
 
 export interface LauncherSettings {
   chrome: string;
@@ -50,7 +52,7 @@ export function launcherFlags(settings: LauncherSettings, platform: NodeJS.Platf
   return [
     "--disable-blink-features=AutomationControlled",
     `--user-agent=${settings.userAgent}`,
-    `--screen-info={${settings.screen.width}x${settings.screen.height}}`,
+    `--screen-info=${screenInfo({ width: settings.screen.width, height: settings.screen.height, deviceScaleFactor: settings.screen.deviceScaleFactor ?? 1 })}`,
     ...(settings.language ? [`--lang=${settings.language}`] : []),
     ...credentialStoreFlags(platform),
   ];
@@ -213,17 +215,21 @@ export async function buildWindowsLauncher(path: string, runCommand: Run = run):
 }
 
 const SIZE = /(\d{3,5}(?:\.\d+)?)x(\d{3,5}(?:\.\d+)?)/u;
-const SERVER_SCREEN: Screen = { width: 1920, height: 1080 };
-const MAC_SCREEN = `ObjC.import("AppKit"); const size = $.NSScreen.screens.objectAtIndex(0).frame.size; Math.round(size.width) + "x" + Math.round(size.height)`;
+const SERVER_SCREEN: Screen = { width: DISPLAY_SCREEN.width, height: DISPLAY_SCREEN.height, deviceScaleFactor: DISPLAY_SCREEN.deviceScaleFactor };
+/** NSScreen's frame is in points, the unit of a page's `screen.width`; backingScaleFactor is the device pixel ratio. */
+const MAC_SCREEN = `ObjC.import("AppKit"); const screen = $.NSScreen.screens.objectAtIndex(0); const size = screen.frame.size; Math.round(size.width) + "x" + Math.round(size.height) + "@" + screen.backingScaleFactor`;
 /** WPF reports the primary screen in device-independent pixels, the unit of a page's `screen.width`. F0 rounds away the
- * fractional DIPs of a scaled display (150% gives 1706.666…), which a coarse scan would otherwise read as 66667. */
-const WINDOWS_SCREEN = "Add-Type -AssemblyName PresentationFramework; '{0:F0}x{1:F0}' -f [System.Windows.SystemParameters]::PrimaryScreenWidth, [System.Windows.SystemParameters]::PrimaryScreenHeight";
+ * fractional DIPs of a scaled display (150% gives 1706.666…), which a coarse scan would otherwise read as 66667. AppliedDPI
+ * is the scale the person set, 96 being 1x. */
+const WINDOWS_SCREEN = "Add-Type -AssemblyName PresentationFramework; $dpi = (Get-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop\\WindowMetrics' -Name AppliedDPI -ErrorAction SilentlyContinue).AppliedDPI; if (-not $dpi) { $dpi = 96 }; '{0:F0}x{1:F0}@{2}' -f [System.Windows.SystemParameters]::PrimaryScreenWidth, [System.Windows.SystemParameters]::PrimaryScreenHeight, ($dpi / 96)";
 
 /** The primary display, as headed Chrome reports `screen` on it; a server has none and declares 1920×1080. */
 export async function primaryScreen(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, runCommand: Run = run): Promise<Screen> {
   const parse = (output: string): Screen | null => {
     const match = SIZE.exec(output);
-    return match ? { width: Math.round(Number(match[1])), height: Math.round(Number(match[2])) } : null;
+    if (!match) return null;
+    const scale = Number(/@(\d+(?:\.\d+)?)/u.exec(output)?.[1] ?? 1);
+    return { width: Math.round(Number(match[1])), height: Math.round(Number(match[2])), deviceScaleFactor: scale >= 1 && scale <= 4 ? Math.round(scale * 100) / 100 : 1 };
   };
   const named = parse(env.OMB_BROWSER_SCREEN?.trim() ?? "");
   if (named) return named;
@@ -232,7 +238,10 @@ export async function primaryScreen(platform: NodeJS.Platform, env: NodeJS.Proce
     if (platform === "win32") return parse(await runCommand("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_SCREEN], 15_000)) ?? SERVER_SCREEN;
     if (platform === "linux" && env.DISPLAY) {
       const lines = (await runCommand("xrandr", ["--current"], 5_000)).split("\n").filter((line) => / connected /u.test(line));
-      return parse(lines.find((line) => / primary /u.test(line)) ?? lines[0] ?? "") ?? SERVER_SCREEN;
+      const size = parse(lines.find((line) => / primary /u.test(line)) ?? lines[0] ?? "");
+      if (!size) return SERVER_SCREEN;
+      const probed = await displayScreen("desktop", { platform, env, runCommand: (file, args, timeoutMs) => runCommand(file, args, timeoutMs) });
+      return { width: size.width, height: size.height, deviceScaleFactor: probed.deviceScaleFactor };
     }
   } catch {}
   return SERVER_SCREEN;

@@ -24,7 +24,7 @@ describe("the launcher agent-browser runs instead of Chrome", () => {
 
   it("adds the identity flags after the engine's own, so they win, keeps the user agent whole, and keeps Chrome off the keychain", () => {
     expect(launcherFlags(settings, "darwin")).toEqual([
-      "--disable-blink-features=AutomationControlled", `--user-agent=${UA}`, "--screen-info={1512x982}", "--lang=en-IN", "--use-mock-keychain",
+      "--disable-blink-features=AutomationControlled", `--user-agent=${UA}`, "--screen-info={1512x982 devicePixelRatio=1}", "--lang=en-IN", "--use-mock-keychain",
     ]);
     expect(launcherFlags(settings, "linux").at(-1)).toBe("--password-store=basic");
     expect(launcherFlags(settings, "win32").at(-1)).toBe("--lang=en-IN");
@@ -64,7 +64,7 @@ describe("the launcher agent-browser runs instead of Chrome", () => {
       "export TZ",
       "headless=",
       `for arg in "$@"; do case "$arg" in --headless|--headless=*) headless='${HEADLESS_DISABLED_FEATURES}' ;; esac; done`,
-      `exec '/opt/it'\\''s/chrome' "$@" '--disable-blink-features=AutomationControlled' '--user-agent=${UA}' '--screen-info={1512x982}' '--lang=en-IN' '--password-store=basic' $headless`,
+      `exec '/opt/it'\\''s/chrome' "$@" '--disable-blink-features=AutomationControlled' '--user-agent=${UA}' '--screen-info={1512x982 devicePixelRatio=1}' '--lang=en-IN' '--password-store=basic' $headless`,
       "",
     ]);
   });
@@ -74,7 +74,7 @@ describe("the launcher agent-browser runs instead of Chrome", () => {
     const script = launcherScript({ chrome: "C:\\Users\\Ada 100%\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe", userAgent: windowsUa, screen: { width: 1536, height: 864 }, timeZone: "UTC" }, "win32");
     expect(script).toBe([
       "@echo off",
-      `"C:\\Users\\Ada 100%%\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe" %* "--disable-blink-features=AutomationControlled" "--user-agent=${windowsUa}" "--screen-info={1536x864}"`,
+      `"C:\\Users\\Ada 100%%\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe" %* "--disable-blink-features=AutomationControlled" "--user-agent=${windowsUa}" "--screen-info={1536x864 devicePixelRatio=1}"`,
       "",
     ].join("\r\n"));
     expect(launcherPath("C:\\data", "win32")).toMatch(/chrome-launcher\.cmd$/u);
@@ -95,7 +95,7 @@ describe("the Windows launcher that has no console", () => {
     expect(isWindowsLauncher("chrome.exe")).toBe(false);
     writeLauncher(path, settings, "win32");
     expect(readFileSync(join(dirname(path), "chrome-launcher.args"), "utf8").split("\r\n")).toEqual([
-      settings.chrome, "--disable-blink-features=AutomationControlled", `--user-agent=${windowsUa}`, "--screen-info={1536x864}", "--lang=en-IN", "",
+      settings.chrome, "--disable-blink-features=AutomationControlled", `--user-agent=${windowsUa}`, "--screen-info={1536x864 devicePixelRatio=1}", "--lang=en-IN", "",
     ]);
     expect(existsSync(path)).toBe(false);
     expect(() => windowsLauncherArguments({ ...settings, userAgent: "a \"quoted\" agent" })).toThrow(/quote/);
@@ -167,15 +167,23 @@ describe("the display, language and time zone the launcher gives Chrome", () => 
   const fail = async () => { throw new Error("no display"); };
 
   it("reads the primary display on each desktop, and declares 1920x1080 where there is none", async () => {
-    expect(await primaryScreen("darwin", {}, answer("1512x982\n"))).toEqual({ width: 1512, height: 982 });
-    expect(await primaryScreen("win32", {}, answer("1536x864\r\n"))).toEqual({ width: 1536, height: 864 });
+    expect(await primaryScreen("darwin", {}, answer("1512x982\n"))).toEqual({ width: 1512, height: 982, deviceScaleFactor: 1 });
+    expect(await primaryScreen("darwin", {}, answer("1512x982@2\n"))).toEqual({ width: 1512, height: 982, deviceScaleFactor: 2 });
+    expect(await primaryScreen("win32", {}, answer("1536x864\r\n"))).toEqual({ width: 1536, height: 864, deviceScaleFactor: 1 });
+    expect(await primaryScreen("win32", {}, answer("1536x864@1.25\r\n"))).toEqual({ width: 1536, height: 864, deviceScaleFactor: 1.25 });
     // A scaled display (150%) reports fractional DIPs; reading only the tail digits turned 1706.66… into 66667.
-    expect(await primaryScreen("win32", {}, answer("1706.66666666667x1066.66666666667"))).toEqual({ width: 1707, height: 1067 });
+    expect(await primaryScreen("win32", {}, answer("1706.66666666667x1066.66666666667"))).toEqual({ width: 1707, height: 1067, deviceScaleFactor: 1 });
     const xrandr = "Screen 0: minimum 8 x 8, current 4480 x 1440\nHDMI-1 connected 2560x1440+1920+0 (normal) 597mm x 336mm\neDP-1 connected primary 1920x1080+0+0 (normal) 344mm x 194mm\n";
-    expect(await primaryScreen("linux", { DISPLAY: ":0" }, answer(xrandr))).toEqual({ width: 1920, height: 1080 });
-    expect(await primaryScreen("linux", {}, answer(xrandr))).toEqual({ width: 1920, height: 1080 });
-    expect(await primaryScreen("darwin", {}, fail)).toEqual({ width: 1920, height: 1080 });
-    expect(await primaryScreen("darwin", { OMB_BROWSER_SCREEN: "2560x1440" }, fail)).toEqual({ width: 2560, height: 1440 });
+    expect(await primaryScreen("linux", { DISPLAY: ":0" }, answer(xrandr))).toEqual({ width: 1920, height: 1080, deviceScaleFactor: 1 });
+    expect(await primaryScreen("linux", { DISPLAY: ":0", GDK_SCALE: "2" }, answer(xrandr))).toEqual({ width: 1920, height: 1080, deviceScaleFactor: 2 });
+    expect(await primaryScreen("linux", {}, answer(xrandr))).toEqual({ width: 1920, height: 1080, deviceScaleFactor: 1 });
+    expect(await primaryScreen("darwin", {}, fail)).toEqual({ width: 1920, height: 1080, deviceScaleFactor: 1 });
+    expect(await primaryScreen("darwin", { OMB_BROWSER_SCREEN: "2560x1440" }, fail)).toEqual({ width: 2560, height: 1440, deviceScaleFactor: 1 });
+    expect(await primaryScreen("darwin", { OMB_BROWSER_SCREEN: "1512x982@2" }, fail)).toEqual({ width: 1512, height: 982, deviceScaleFactor: 2 });
+  });
+
+  it("gives headless Chrome the display in device pixels, so a Retina screen renders at 2x", () => {
+    expect(launcherFlags({ chrome: "/opt/chrome/chrome", userAgent: UA, screen: { width: 1512, height: 982, deviceScaleFactor: 2 } }, "darwin")).toContain("--screen-info={3024x1964 devicePixelRatio=2}");
   });
 
   it("uses the app or system language and falls back to English for a C locale", () => {
