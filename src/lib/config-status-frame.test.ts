@@ -54,6 +54,14 @@ it("keeps Hindsight's switch and key status through a config broadcast, so its S
   expect(configStatusFromFrame({ ...baseFrame, hindsight })).toMatchObject({ hindsight });
 });
 
+it("keeps the chosen video provider through a config broadcast, so Grok stays selected", () => {
+  const videoGen = {
+    provider: "xai" as const, model: "grok-imagine-video-1.5", ready: true, auto: false, maxPerTurn: 12, dailyUsd: 20,
+    connections: { openai: false, gemini: false, openrouter: false, xai: true, modelgo: false },
+  };
+  expect(configStatusFromFrame({ ...baseFrame, videoGen })).toMatchObject({ videoGen });
+});
+
 it("keeps the Customers page through a config broadcast, and gives it to nobody the server leaves out", () => {
   expect(configStatusFromFrame({ ...baseFrame, customers: true })).toMatchObject({ customers: true });
   expect(configStatusFromFrame(baseFrame)).not.toHaveProperty("customers");
