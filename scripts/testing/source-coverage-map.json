@@ -10,7 +10,6 @@
   "electron/main.mjs",
   "electron/managed-companion-guardian-main.mjs",
   "electron/point-preload.cjs",
-  "electron/privacy-settings.mjs",
   "electron/renderer-smoke.mjs",
   "electron/screen-control.mjs",
   "electron/startup-screen-preload.cjs",
