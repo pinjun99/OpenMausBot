@@ -424,3 +424,36 @@ it("previews only stored parent replies explicitly attached to the current Teleg
   const settled = [{ ...request, requestPending: false }, ...records.slice(1), next, { ...final, requestMessageId: next.id }, final];
   expect(telegramReply("bot", settled, "tg", live, pending)).toEqual({ state: "ended", text: "Original parent result" });
 });
+
+it("keeps a delegated Telegram request open when a later user message arrives before it settles", async () => {
+  const request: Message = { id: "parent", at: 0, role: "user", kind: "text", sendId: "first", requestPending: true };
+  const later: Message = { id: "next", at: 1, role: "user", kind: "text", sendId: "second", requestPending: true };
+  const final: Message = { id: "final", at: 2, role: "bot", kind: "text", requestMessageId: request.id, turnTerminal: true, text: "Original parent result" };
+  let path: Message[] = [request];
+  let live = { busy: false, queued: false, handedOn: true, preview: true };
+  const pending = [{ id: "first", person: "owner" }];
+  expect(telegramReply("bot", path, "first", live, pending)).toEqual({ state: "working", preview: undefined, delegated: true });
+  path = [request, later];
+  expect(telegramReply("bot", path, "first", live, pending)).toEqual({ state: "working", preview: undefined, delegated: false });
+  path = [{ ...request, requestPending: false }, later, { ...final, requestMessageId: later.id, text: "Later reply" }, final];
+  live = { ...live, handedOn: false };
+  expect(telegramReply("bot", path, "first", live, pending)).toEqual({ state: "ended", text: "Original parent result" });
+
+  path = [request];
+  live = { busy: false, queued: false, handedOn: true, preview: true };
+  const saved = account();
+  saved.members[0]!.pending = [{ id: "first", person: "owner" }];
+  const { telegram, sent, disk } = fixture((botId, _threadId, id, items) => telegramReply(botId, path, id, live, items), saved);
+  telegram.start();
+  await expect.poll(() => telegram.status().working).toBe(true);
+  expect(sent).toEqual([]);
+  path = [request, later];
+  telegram.changed("task");
+  await expect.poll(() => disk.load()?.members[0]!.pending.map(item => item.id)).toEqual(["first"]);
+  expect(sent).toEqual([]);
+  path = [{ ...request, requestPending: false }, later, final];
+  live = { ...live, handedOn: false };
+  telegram.changed("task");
+  await expect.poll(() => disk.load()?.members[0]!.pending).toEqual([]);
+  expect(sent).toEqual(["Original parent result"]);
+});
